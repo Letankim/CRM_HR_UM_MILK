@@ -10,6 +10,16 @@ interface DriveFolderCacheState {
 }
 
 const folderCacheByClient = new WeakMap<drive_v3.Drive, DriveFolderCacheState>();
+const MAX_FOLDER_CACHE = 1000;
+
+function setFolderCache(cache: DriveFolderCacheState, key: string, value: string): void {
+  cache.resolved.delete(key);
+  if (cache.resolved.size >= MAX_FOLDER_CACHE) {
+    const oldest = cache.resolved.keys().next().value;
+    if (oldest) cache.resolved.delete(oldest);
+  }
+  cache.resolved.set(key, value);
+}
 
 function getFolderCache(drive: drive_v3.Drive): DriveFolderCacheState {
   let state = folderCacheByClient.get(drive);
@@ -48,7 +58,7 @@ export async function ensureFolder(drive: drive_v3.Drive, name: string, parentId
     const found = await withRetry(() => drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 }));
     const existing = found.data.files?.[0]?.id;
     if (existing) {
-      cache.resolved.set(cacheKey, existing);
+      setFolderCache(cache, cacheKey, existing);
       return existing;
     }
 
@@ -59,7 +69,7 @@ export async function ensureFolder(drive: drive_v3.Drive, name: string, parentId
       }),
     );
     if (!created.data.id) throw new Error(`Không tạo được thư mục ${name}`);
-    cache.resolved.set(cacheKey, created.data.id);
+    setFolderCache(cache, cacheKey, created.data.id);
     return created.data.id;
   })().finally(() => {
     cache.inflight.delete(cacheKey);
@@ -159,15 +169,22 @@ export async function listFolderFiles(
   drive: drive_v3.Drive,
   parentId: string,
 ): Promise<{ id: string; name: string; mimeType: string; sizeBytes: number; createdTime: string }[]> {
-  const res = await withRetry(() =>
-    drive.files.list({
-      q: `mimeType!='${FOLDER_MIME}' and '${escapeQuery(parentId)}' in parents and trashed=false`,
-      orderBy: 'createdTime desc',
-      fields: 'files(id,name,mimeType,size,createdTime)',
-      pageSize: 50,
-    }),
-  );
-  return (res.data.files ?? [])
+  const files: NonNullable<drive_v3.Schema$FileList['files']> = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await withRetry(() =>
+      drive.files.list({
+        q: `mimeType!='${FOLDER_MIME}' and '${escapeQuery(parentId)}' in parents and trashed=false`,
+        orderBy: 'createdTime desc',
+        fields: 'nextPageToken, files(id,name,mimeType,size,createdTime)',
+        pageSize: 200,
+        pageToken,
+      }),
+    );
+    if (res.data.files?.length) files.push(...res.data.files);
+    pageToken = files.length < 2000 ? (res.data.nextPageToken ?? undefined) : undefined;
+  } while (pageToken);
+  return files
     .filter((f): f is { id: string; name?: string | null; mimeType?: string | null; size?: string | null; createdTime?: string | null } => Boolean(f.id))
     .map((f) => ({ id: f.id, name: f.name ?? '', mimeType: f.mimeType ?? 'application/octet-stream', sizeBytes: Number(f.size ?? 0), createdTime: f.createdTime ?? '' }));
 }
@@ -183,7 +200,7 @@ export async function findExistingFolderPath(drive: drive_v3.Drive, rootId: stri
     const found = await withRetry(() => drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 }));
     const existing = found.data.files?.[0]?.id;
     if (!existing) return null;
-    cache.resolved.set(cacheKey, existing);
+    setFolderCache(cache, cacheKey, existing);
     current = existing;
   }
   return current;

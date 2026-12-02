@@ -2,7 +2,7 @@ import { SYSTEM_CONFIG, type Employee, type PayRate } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import type { Database } from '../data/database.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { nowIso, vnStartOfMonth } from '../lib/time.js';
 import { MAX_AMOUNT_BY_TYPE, MIN_AMOUNT_BY_TYPE, type SalaryProfileFields } from '../routes/salary-profile.schemas.js';
 import { getOperationSettings } from './operations-settings.service.js';
 import { dayBefore, isProfileLocked, profilesOf, today } from './salary-profile.service.js';
@@ -55,7 +55,7 @@ export async function createSalaryProfile(ctx: AppContext, emp: Employee, fields
   assertAmountInRange(fields.rate_type, fields.amount_vnd);
   const history = profilesOf(ctx.db, emp.id);
   const latest = history[0];
-  const defaultInitialFrom = (emp.probation_start || '').trim().slice(0, 10) || dayjs().startOf('month').format('YYYY-MM-DD');
+  const defaultInitialFrom = (emp.probation_start || '').trim().slice(0, 10) || vnStartOfMonth();
   const effectiveFrom = (fields.effective_from || '').trim().slice(0, 10) || (latest ? today() : defaultInitialFrom);
   if (latest && effectiveFrom <= latest.effective_from) {
     throw Errors.fieldValidation(

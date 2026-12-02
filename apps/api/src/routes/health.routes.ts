@@ -102,15 +102,15 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
 
       return sendSuccess(request, 'Lấy trạng thái tích hợp và đồng bộ thành công', {
         status, version: ctx.version, time: nowIso(), checks,
-        data: { ...stats, postgresSync, recentSagas, recentEmails: ctx.email.recent(15), emailQueueStats: ctx.email.queueStats() },
+        data: { ...stats, postgresSync, recentSagas, recentEmails: ctx.email.recentSafe(15), emailQueueStats: ctx.email.queueStats() },
       });
     },
   );
 
-  /** Quét kiểm tra toàn vẹn dữ liệu trên Google Sheets (tự động sửa các lệch khóa/trùng lặp an toàn). */
+  /** Quét kiểm tra toàn vẹn dữ liệu ở chế độ chỉ đọc (không tự ghi sửa khi GET). */
   app.get('/api/admin/integrations/reconcile', { preHandler: requirePermission('integration.read') }, async (request) => {
     const actorId = request.auth?.user.id ?? 'auto-reconcile';
-    const report = await ctx.reconciliation.scanAndRepair({ autoFix: true, actorId });
+    const report = await ctx.reconciliation.scanAndRepair({ autoFix: false, actorId });
     return sendSuccess(request, 'Kiểm tra đối soát toàn vẹn dữ liệu thành công', report);
   });
 
@@ -125,31 +125,31 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
     return sendSuccess(request, `Hoàn tất đối soát dữ liệu: phát hiện ${report.summary.issuesFound} điểm lệch, đã tự động sửa ${report.summary.autoRepaired} mục`, report);
   });
 
-  /** Xem trước mẫu Email doanh nghiệp & Hàng đợi gửi Email. */
+  /** Xem trước mẫu Email doanh nghiệp & Hàng đợi gửi Email (ẩn toàn bộ mật khẩu/PIN). */
   app.get('/api/admin/integrations/email-templates', { preHandler: requirePermission('integration.read') }, async (request) => {
     const query = zPreviewQuery.parse(request.query);
     const preview = ctx.email.previewTemplate(query.template, ctx.env.API_PUBLIC_ORIGIN);
     const templates = EMAIL_TEMPLATE_CODES.map((code) => ({ code, label: EMAIL_TEMPLATE_LABELS[code] }));
     return sendSuccess(request, 'Lấy mẫu thông báo email doanh nghiệp thành công', {
-      templates, preview, recentEmails: ctx.email.recent(50), queueStats: ctx.email.queueStats(),
+      templates, preview, recentEmails: ctx.email.recentSafe(50), queueStats: ctx.email.queueStats(),
     });
   });
 
-  /** Quét & gửi ngay lô tiếp theo trong hàng đợi Email (Anti-Spam Batch Flush). */
-  app.post('/api/admin/integrations/email-queue/flush', { preHandler: requirePermission('integration.read', 'notification.send') }, async (request) => {
+  /** Quét & gửi ngay lô tiếp theo trong hàng đợi Email (Chỉ Quản trị Tích hợp). */
+  app.post('/api/admin/integrations/email-queue/flush', { preHandler: requirePermission('integration.read') }, async (request) => {
     await ctx.db.deliveryLogs.refreshIfIdle();
     const retryRes = await ctx.email.retryFailed();
     const batchRes = await ctx.email.processQueueBatch(5);
     const stats = ctx.email.queueStats();
     return sendSuccess(request, `Đã quét hàng đợi Email: xử lý ${retryRes.processed + batchRes.processed} thư, còn ${stats.queuedCount} thư đang chờ`, {
-      processed: retryRes.processed + batchRes.processed, queueStats: stats, recentEmails: ctx.email.recent(50),
+      processed: retryRes.processed + batchRes.processed, queueStats: stats, recentEmails: ctx.email.recentSafe(50),
     });
   });
 
   /** Gửi thử hoặc gửi thông báo Email doanh nghiệp trực tiếp từ giao diện Quản trị. */
   app.post(
     '/api/admin/integrations/send-test-email',
-    { preHandler: requirePermission('integration.read', 'notification.send') },
+    { preHandler: requirePermission('integration.read') },
     async (request) => {
       const body = zSendTestEmailBody.parse(request.body);
       const record = await ctx.email.send({
@@ -174,8 +174,8 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
         throw Errors.badRequest(`Gửi email tới ${body.to} thất bại: ${record.error ?? 'Lỗi kết nối máy chủ SMTP'}`);
       }
       return sendSuccess(request, `Đã gửi thông báo email tới ${body.to} thành công`, {
-        email: record,
-        recentEmails: ctx.email.recent().slice(0, 15),
+        email: { ...record, html: ctx.email.recentSafe(1)[0]?.html ?? record.html },
+        recentEmails: ctx.email.recentSafe(15),
       });
     },
   );
@@ -183,7 +183,7 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Kích hoạt sao lưu dữ liệu thủ công lên Google Drive ngay từ trang Tích hợp & Đồng bộ (ADM-08). */
   app.post(
     '/api/admin/integrations/backup',
-    { preHandler: requirePermission('integration.read') },
+    { preHandler: requirePermission('system.backup') },
     async (request) => {
       const body = z.object({ kind: z.enum(['DAILY', 'CRITICAL', 'PRE_OPERATION', 'WEEKLY', 'MONTHLY']).default('DAILY') }).parse(request.body ?? {});
       const log = await ctx.backup.runBackup(body.kind, request.auth!.user.id);
@@ -198,7 +198,7 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
   );
 
   /** Quét và di dời các bản ghi lưu nhầm phân vùng tháng về đúng tệp Google Sheets độc lập. */
-  app.post('/api/admin/integrations/rehome-partitions', { preHandler: requirePermission('integration.read') }, async (request) => {
+  app.post('/api/admin/integrations/rehome-partitions', { preHandler: requirePermission('system.config') }, async (request) => {
     const actorId = request.auth!.user.id;
     const res = await rehomeMisplacedPartitionRecords(ctx.db, actorId);
     return sendSuccess(request, `Đã rà soát và di dời ${res.rehomedCount} bản ghi về đúng phân vùng tháng Google Sheets`, res);

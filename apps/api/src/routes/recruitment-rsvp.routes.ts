@@ -8,7 +8,8 @@ import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
-import { auditContext, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
+import { webOrigin } from '../services/account-email-dispatcher.js';
 import { createRsvpToken, scoreCandidateForm14, sendZaloInterviewInvite, verifyRsvpToken } from '../services/candidate-form-scorer.js';
 import { autoOnboardPassedCandidate } from '../services/interview-onboarding.service.js';
 import { getRecruitmentFormSheetConfig, saveRecruitmentFormSheetConfig, syncRecruitmentFormFromGoogleSheet } from '../services/recruitment-form-sync.service.js';
@@ -40,12 +41,13 @@ const zDecisionBody = z.object({
 const zRsvpActionBody = z.object({ action: z.enum(['CONFIRM', 'RESCHEDULE']), reason: z.string().trim().max(400).optional(), reschedule_reason: z.string().trim().max(400).optional() });
 
 function resolveInterviewByRsvpToken(ctx: AppContext, token: string) {
-  const verified = verifyRsvpToken(token);
+  const verified = verifyRsvpToken(token, ctx.env.JWT_ACCESS_SECRET);
   if (verified.expired) throw Errors.badRequest('Đường dẫn xác nhận phỏng vấn đã hết hạn hiệu lực 7 ngày');
   const byId = verified.valid && verified.interviewId ? ctx.db.interviews.get(verified.interviewId) : undefined;
   const byCand = !byId && verified.valid && verified.candidateId
     ? ctx.db.interviews.find((i) => (i.candidate_id === verified.candidateId || i.candidate_id === ctx.db.candidates.get(verified.candidateId!)?.candidate_code) && i.status !== 'CANCELLED')
     : undefined;
+  if (token.includes('.') && !verified.valid) throw Errors.badRequest('Đường dẫn xác nhận phỏng vấn không hợp lệ hoặc đã hết hạn 7 ngày');
   const iv = byId ?? byCand ?? ctx.db.interviews.find((i) => i.rsvp_token === token);
   if (!iv) throw Errors.badRequest('Đường dẫn xác nhận phỏng vấn không hợp lệ hoặc đã hết hạn 7 ngày');
   return iv;
@@ -124,6 +126,7 @@ export async function recruitmentRsvpRoutes(app: FastifyInstance, ctx: AppContex
   app.put('/api/admin/candidates/:id/vip', { preHandler: requirePermission('candidate.manage', 'interview.manage') }, async (request) => {
     const { id } = request.params as { id: string }, body = zVipBody.parse(request.body ?? {}), before = ctx.db.candidates.get(id);
     if (!before) throw Errors.notFound('Hồ sơ ứng viên', id);
+    if (before.branch_pref && before.branch_pref !== 'ALL') assertBranchAccess(request, before.branch_pref);
     const sameBranchVips = ctx.db.candidates.filter((c) => c.id !== id && c.branch_pref === before.branch_pref && c.is_vip);
     const nextRank = body.is_vip ? (body.vip_rank ?? (sameBranchVips.reduce((m, c) => Math.max(m, c.vip_rank || 0), 0) + 1)) : 0;
     const updated = await ctx.db.candidates.update(id, body.version ?? before.version, { is_vip: body.is_vip, vip_rank: nextRank }, request.auth!.user.id);
@@ -135,6 +138,8 @@ export async function recruitmentRsvpRoutes(app: FastifyInstance, ctx: AppContex
     const { id } = request.params as { id: string }, body = zDecisionBody.parse(request.body ?? {}), before = ctx.db.interviews.get(id);
     if (!before) throw Errors.notFound('Lịch phỏng vấn', id);
     const cand = ctx.db.candidates.get(before.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === before.candidate_id);
+    const ivBr = before.branch_id || cand?.branch_pref;
+    if (ivBr && ivBr !== 'ALL') assertBranchAccess(request, ivBr);
     const actorId = request.auth!.user.id;
     const block: InterviewRubricBlock = body.rubric_block ?? ((before.rubric_block === 'OFFICE' ? 'OFFICE' : 'STORE') as InterviewRubricBlock);
     const redFlags = body.red_flags ?? [], hasRubric13 = Boolean(body.rubric_scores || body.rubric_block || redFlags.length > 0);
@@ -170,14 +175,11 @@ export async function recruitmentRsvpRoutes(app: FastifyInstance, ctx: AppContex
     const { id } = request.params as { id: string }, iv = ctx.db.interviews.get(id);
     if (!iv) throw Errors.notFound('Lịch phỏng vấn', id);
     const cand = ctx.db.candidates.get(iv.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === iv.candidate_id);
-    const token = iv.rsvp_token || createRsvpToken({ interviewId: iv.id, candidateId: cand?.id ?? iv.candidate_id });
-    await ctx.db.interviews.update(iv.id, iv.version, {
-      rsvp_token: token,
-      status: 'SCHEDULED',
-      candidate_confirmed: false,
-      reschedule_requested: false,
-    }, request.auth!.user.id);
-    const rsvpUrl = `${ctx.env.API_PUBLIC_ORIGIN || 'http://localhost:3000'}/rsvp/${token}`;
+    const ivBr = iv.branch_id || cand?.branch_pref;
+    if (ivBr && ivBr !== 'ALL') assertBranchAccess(request, ivBr);
+    const token = iv.rsvp_token || createRsvpToken({ interviewId: iv.id, candidateId: cand?.id ?? iv.candidate_id }, 7, ctx.env.JWT_ACCESS_SECRET);
+    await ctx.db.interviews.update(iv.id, iv.version, { rsvp_token: token, status: 'SCHEDULED', candidate_confirmed: false, reschedule_requested: false }, request.auth!.user.id);
+    const rsvpUrl = `${webOrigin(ctx)}/rsvp/${token}`;
     const branchName = ctx.db.branches.get(iv.branch_id || cand?.branch_pref || '')?.name ?? 'Ụm Bò Milk';
     const zaloRes = sendZaloInterviewInvite({ phone: cand?.phone ?? '', candidateName: cand?.full_name ?? iv.candidate_id, branchName, startAt: iv.start_at, meetLink: iv.meet_link, rsvpUrl });
     return sendSuccess(request, 'Đã gửi lời mời kết bạn và tin nhắn mời phỏng vấn qua Zalo thành công', { ...zaloRes, rsvp_token: token, rsvp_url: rsvpUrl });

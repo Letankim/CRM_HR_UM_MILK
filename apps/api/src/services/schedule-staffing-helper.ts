@@ -1,7 +1,7 @@
 import { DEFAULT_SHIFT_LABELS, type Employee, type ShiftAssignment, type StaffingRule } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs } from '../lib/time.js';
+import { APP_TZ, dayjs } from '../lib/time.js';
 import { findBranchShiftTemplate, resolveEmployeeBranchId } from '../routes/account-employee-sync.js';
 import { parseHm } from '../routes/attendance-helpers.js';
 import { getCheckoutGraceMinutes } from './checkout-grace.js';
@@ -21,12 +21,19 @@ function getShiftStoreForDate(ctx: AppContext, workDate: string) {
   return getCachedPartitionStore<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', targetMonth) ?? ctx.db.shiftAssignments;
 }
 
+export function computeOvertimeMinutes(workDate: string, startAt: string, endAt: string, checkOutServerTime: string): number {
+  const s = /^\d{2}:\d{2}$/.test(startAt) ? startAt : '07:00', e = /^\d{2}:\d{2}$/.test(endAt) ? endAt : '12:00';
+  const startDt = dayjs.tz(`${workDate} ${s}`, 'YYYY-MM-DD HH:mm', APP_TZ), rawEnd = dayjs.tz(`${workDate} ${e}`, 'YYYY-MM-DD HH:mm', APP_TZ);
+  const endDt = parseHm(e) <= parseHm(s) ? rawEnd.add(1, 'day') : rawEnd, outDt = dayjs(checkOutServerTime).tz(APP_TZ);
+  return outDt.isValid() && outDt.isAfter(startDt) ? outDt.diff(endDt, 'minute') : 0;
+}
+
 export function getShiftCheckoutWindow(workDate: string, startAt = '07:00', endAt = '12:00', nowDate?: string, nowHm?: string): ShiftCheckoutWindow {
   const vn = (!nowDate || !nowHm) ? getVnNowDateAndHm() : { todayStr: nowDate, nowHm };
   const safeStart = /^\d{2}:\d{2}$/.test(startAt) ? startAt : '07:00', safeEnd = /^\d{2}:\d{2}$/.test(endAt) ? endAt : '12:00';
-  const startDt = dayjs(`${workDate}T${safeStart}:00`), rawEndDt = dayjs(`${workDate}T${safeEnd}:00`);
+  const startDt = dayjs.tz(`${workDate} ${safeStart}`, 'YYYY-MM-DD HH:mm', APP_TZ), rawEndDt = dayjs.tz(`${workDate} ${safeEnd}`, 'YYYY-MM-DD HH:mm', APP_TZ);
   const endDt = parseHm(safeEnd) <= parseHm(safeStart) ? rawEndDt.add(1, 'day') : rawEndDt;
-  const graceEndDt = endDt.add(getCheckoutGraceMinutes(), 'minute'), nowDt = dayjs(`${vn.todayStr}T${vn.nowHm}:00`);
+  const graceEndDt = endDt.add(getCheckoutGraceMinutes(), 'minute'), nowDt = dayjs.tz(`${vn.todayStr} ${vn.nowHm}`, 'YYYY-MM-DD HH:mm', APP_TZ);
   const isPastEnd = nowDt.isAfter(endDt), isCheckoutLocked = nowDt.isAfter(graceEndDt), isWithinCheckoutGrace = isPastEnd && !isCheckoutLocked;
   return {
     isPastEnd, isWithinCheckoutGrace, isCheckoutLocked, graceDeadlineHm: graceEndDt.format('HH:mm'),

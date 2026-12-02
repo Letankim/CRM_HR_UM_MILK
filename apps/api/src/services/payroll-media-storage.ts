@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DRIVE_FOLDERS, OPERATION_SETTING_KEYS } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { nowIso, vnNow } from '../lib/time.js';
 import { tolerantWrite } from './background-write.js';
 
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024, MAX_RAM_ITEMS = 160;
@@ -32,6 +32,16 @@ function getLocalMediaDir(ctx: AppContext): string {
 }
 
 const sanitizeKey = (v: string) => v.replace(/[^a-zA-Z0-9._-]/g, '');
+
+export function resolvePayrollAliasPair(key: string): string[] {
+  const clean = sanitizeKey(key);
+  if (!clean) return [];
+  const out = new Set<string>([clean]);
+  const forward = localToDriveAlias.get(clean);
+  if (forward) out.add(forward);
+  for (const [k, v] of localToDriveAlias.entries()) if (v === clean) out.add(k);
+  return [...out];
+}
 
 export function toCleanDriveSlug(input: string, fallback = 'Item'): string {
   const ascii = (input || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, (m) => (m === 'đ' ? 'd' : 'D')).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -79,7 +89,7 @@ export async function persistPayrollMedia(
 
   const { mimeType, ext } = detectImageMime(buffer, match[1]);
   const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 10);
-  const fileName = `${params.fileBaseName}_${dayjs().format('YYYYMMDD_HHmmss')}.${ext}`, localId = `pmedia_${Date.now()}_${hash}`;
+  const fileName = `${params.fileBaseName}_${vnNow().format('YYYYMMDD_HHmmss')}.${ext}`, localId = `pmedia_${Date.now()}_${hash}`;
   putMediaCache(ctx, localId, buffer, mimeType);
 
   if (ctx.google.uploadDriveMedia) {
@@ -164,18 +174,8 @@ async function batchUpsertSystemSettings(
 }
 
 const ROLE_SIG_META = {
-  ADMIN: {
-    fileKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNATURE_FILE_ID,
-    signerKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNER_NAME,
-    updatedKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNED_UPDATED_AT,
-    folder: '01_QUAN_TRI', prefix: 'CHU_KY_QUAN_TRI', fallbackSlug: 'ADMIN', titleVi: 'Ban Quản trị',
-  },
-  FINANCE: {
-    fileKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNATURE_FILE_ID,
-    signerKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNER_NAME,
-    updatedKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNED_UPDATED_AT,
-    folder: '02_KE_TOAN', prefix: 'CHU_KY_KE_TOAN', fallbackSlug: 'FINANCE', titleVi: 'Kế toán',
-  },
+  ADMIN: { fileKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNATURE_FILE_ID, signerKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNER_NAME, updatedKey: OPERATION_SETTING_KEYS.PAYROLL_ADMIN_SIGNED_UPDATED_AT, folder: '01_QUAN_TRI', prefix: 'CHU_KY_QUAN_TRI', fallbackSlug: 'ADMIN', titleVi: 'Ban Quản trị' },
+  FINANCE: { fileKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNATURE_FILE_ID, signerKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNER_NAME, updatedKey: OPERATION_SETTING_KEYS.PAYROLL_FINANCE_SIGNED_UPDATED_AT, folder: '02_KE_TOAN', prefix: 'CHU_KY_KE_TOAN', fallbackSlug: 'FINANCE', titleVi: 'Kế toán' },
 } as const;
 
 function readRoleSignature(ctx: AppContext, role: keyof typeof ROLE_SIG_META) {

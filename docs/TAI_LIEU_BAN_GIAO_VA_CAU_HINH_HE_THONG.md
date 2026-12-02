@@ -202,8 +202,11 @@ Nếu thực hiện trên máy của kỹ thuật viên đã cài Node.js 22+ v�
   JWT_ACCESS_SECRET=<chuỗi-bí-mật-ngẫu-nhiên-tối-thiểu-32-ký-tự>
   JWT_REFRESH_SECRET=<chuỗi-bí-mật-ngẫu-nhiên-tối-thiểu-32-ký-tự>
   INTERNAL_API_TOKEN=<chuỗi-token-cron-tối-thiểu-32-ký-tự>
+  DATA_ENCRYPTION_KEY=<chuỗi-bí-mật-mã-hóa-32-ký-tự>
+  DEV_MONITOR_KEY=<khóa-bảo-mật-tối-thiểu-6-ký-tự-để-bật-giám-sát-dev>
   COOKIE_SECURE=true
   API_PUBLIC_ORIGIN=https://<ten-mien-vercel-cua-khach-hang>.vercel.app
+  CORS_ALLOWED_ORIGINS=https://<ten-mien-vercel-cua-khach-hang>.vercel.app
 
   GOOGLE_OAUTH_CLIENT_ID=<Client-ID-của-khách-hàng>
   GOOGLE_OAUTH_CLIENT_SECRET=<Client-Secret-của-khách-hàng>
@@ -218,9 +221,15 @@ Nếu thực hiện trên máy của kỹ thuật viên đã cài Node.js 22+ v�
   SHEET_ID_COMMS=<ID-sheet-comms>
   SHEET_ID_SYSTEM=<ID-sheet-system>
 
+  # Bắt buộc cấu hình đủ cả 4 biến SMTP khi EMAIL_ENABLED=true (hệ thống không đặt giá trị mặc định trong mã nguồn)
   EMAIL_ENABLED=true
   EMAIL_FROM_NAME="Tên Thương Hiệu HR"
   EMAIL_FROM_ADDRESS="gmail.hethong.khachhang@gmail.com"
+  SMTP_HOST="smtp.gmail.com"
+  SMTP_PORT=465
+  GMAIL_APP_PASSWORD="<mật-khẩu-ứng-dụng-16-ký-tự-của-Gmail-khách-hàng>"
+  SMTP_RELAY_ORIGIN=https://<ten-mien-vercel-cua-khach-hang>.vercel.app
+  SMTP_RELAY_SECRET=<chuỗi-bí-mật-dùng-chung-với-Vercel-smtp-relay>
   ```
 
 ### 5.2. Cấu hình Frontend trên Vercel (`apps/web`)
@@ -231,6 +240,12 @@ Nếu thực hiện trên máy của kỹ thuật viên đã cài Node.js 22+ v�
   NEXT_PUBLIC_API_BASE=/api
   API_INTERNAL_URL=https://<ten-service-backend-tren-render>.onrender.com
   NEXT_PUBLIC_SOCKET_URL=https://<ten-service-backend-tren-render>.onrender.com
+  SMTP_RELAY_SECRET=<khớp-chính-xác-với-SMTP_RELAY_SECRET-trên-Render>
+  EMAIL_FROM_NAME="Tên Thương Hiệu HR"
+  EMAIL_FROM_ADDRESS="gmail.hethong.khachhang@gmail.com"
+  SMTP_HOST="smtp.gmail.com"
+  SMTP_PORT=465
+  GMAIL_APP_PASSWORD="<mật-khẩu-ứng-dụng-16-ký-tự-của-Gmail-khách-hàng>"
   NEXT_PUBLIC_APP_PRODUCT_NAME="AHr"
   NEXT_PUBLIC_APP_BRAND_NAME="ỤM BÒ MILK"
   NEXT_PUBLIC_APP_SYSTEM_TITLE="Hệ thống Quản trị Nhân sự"

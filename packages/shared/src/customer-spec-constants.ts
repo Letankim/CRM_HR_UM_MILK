@@ -93,6 +93,17 @@ export interface EmployeeContractItem {
   note?: string;
 }
 
+function containsAscii(bytes: Uint8Array, needle: string): boolean {
+  if (!needle || bytes.length < needle.length) return false;
+  outer: for (let i = 0; i <= bytes.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (bytes[i + j] !== needle.charCodeAt(j)) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Kiểm tra chữ ký số đầu tệp (Magic Bytes) chống giả mạo định dạng cho Hợp đồng điện tử (Mục 4.2).
  * Hỗ trợ: PDF (%PDF), JPEG (FF D8 FF), PNG (89 50 4E 47), WEBP (RIFF....WEBP), DOCX (50 4B 03 04), DOC (D0 CF 11 E0).
@@ -132,8 +143,15 @@ export function verifyContractMagicBytes(
   ) {
     return { valid: true, detectedMime: 'image/webp', message: 'Ảnh WEBP hợp lệ' };
   }
-  // DOCX (PK ZIP): 50 4B 03 04
+  // DOCX (PK ZIP): 50 4B 03 04 + bắt buộc chứa cấu trúc OOXML Word
   if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) {
+    if (!containsAscii(bytes, 'word/') && !containsAscii(bytes, '[Content_Types].xml')) {
+      return {
+        valid: false,
+        detectedMime: 'application/zip',
+        message: 'Tệp nén ZIP không phải tài liệu Word (.docx) hợp lệ',
+      };
+    }
     return {
       valid: true,
       detectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

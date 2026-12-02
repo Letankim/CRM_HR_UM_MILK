@@ -104,7 +104,10 @@ describe('comms-media-helper & mkt-media-storage proxy (cơ chế chuẩn Điể
     expect(created.openUrl).toBe(`/api/mkt/media/files/${created.id}`);
     expect(created.size_bytes).toBe(Buffer.from(SAMPLE_PNG_BASE64, 'base64').length);
 
-    const streamRes = await t.app.inject({ method: 'GET', url: `/api/mkt/media/files/${created.id}` });
+    const unauthRes = await t.app.inject({ method: 'GET', url: `/api/mkt/media/files/${created.id}` });
+    expect(unauthRes.statusCode).toBe(401);
+
+    const streamRes = await t.app.inject({ method: 'GET', url: `/api/mkt/media/files/${created.id}`, headers: mktHeaders });
     expect(streamRes.statusCode).toBe(200);
     expect(streamRes.headers['content-type']).toBe('image/png');
     expect(streamRes.rawPayload.equals(Buffer.from(SAMPLE_PNG_BASE64, 'base64'))).toBe(true);
@@ -170,7 +173,7 @@ describe('comms-media-helper & mkt-media-storage proxy (cơ chế chuẩn Điể
     expect(savedZip.file_name).toBe('BoTaiLieu_SOP_Q4.zip');
     expect(savedZip.isImage).toBe(false);
 
-    const dlZipRes = await t.app.inject({ method: 'GET', url: `/api/mkt/media/files/${savedZip.id}` });
+    const dlZipRes = await t.app.inject({ method: 'GET', url: `/api/mkt/media/files/${savedZip.id}`, headers: mktHeaders });
     expect(dlZipRes.statusCode).toBe(200);
     expect(dlZipRes.headers['content-type']).toBe('application/zip');
     expect(dlZipRes.headers['content-disposition']).toContain('attachment;');

@@ -39,6 +39,7 @@ function stampEvidenceWatermark(canvas: HTMLCanvasElement, watermarkTitle: strin
 export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }: EvidenceCameraModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraSessionRef = useRef(0);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -48,10 +49,12 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
   const [nowStr, setNowStr] = useState(() => dayjs().format('DD/MM/YYYY HH:mm:ss'));
 
   const stopStream = useCallback(() => {
+    cameraSessionRef.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) videoRef.current.srcObject = null;
     setCameraReady(false);
   }, []);
 
@@ -69,6 +72,7 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
 
   const startCamera = useCallback(async (mode: 'environment' | 'user') => {
     stopStream();
+    const session = cameraSessionRef.current;
     setCameraError('');
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Trình duyệt hiện tại không hỗ trợ mở luồng Camera trực tiếp. Hệ thống bắt buộc chụp ảnh trực tiếp qua Camera (không cho phép tải ảnh từ máy), vui lòng mở hệ thống trên trình duyệt Chrome / Safari có hỗ trợ Camera.');
@@ -84,13 +88,18 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
+      if (session !== cameraSessionRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
       }
-      setCameraReady(true);
+      if (session === cameraSessionRef.current) setCameraReady(true);
     } catch {
+      if (session !== cameraSessionRef.current) return;
       setCameraError('Chưa cấp quyền truy cập Camera trên trình duyệt. Chấm công và Bù công bắt buộc phải chụp ảnh trực tiếp qua Camera (tuyệt đối không cho phép tải ảnh có sẵn từ thiết bị). Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ trình duyệt, bật quyền Camera rồi bấm nút bên dưới.');
     }
   }, [stopStream]);

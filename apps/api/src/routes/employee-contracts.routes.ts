@@ -1,8 +1,9 @@
+import { basename } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   CONTRACT_MAX_SIZE_BYTES, CONTRACT_TYPE_LABELS, CONTRACT_TYPES, DRIVE_FOLDERS,
-  isEmployeeRole, verifyContractMagicBytes, type AttendanceEvent, type Employee, type EmployeeContractItem, type LeaveRequest, type ShiftAssignment,
+  verifyContractMagicBytes, type AttendanceEvent, type Employee, type EmployeeContractItem, type LeaveRequest, type ShiftAssignment,
 } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
@@ -12,7 +13,7 @@ import { assertBranchAccess, auditContext, requireAuth, requirePermission } from
 import { runBackgroundSideEffect, tolerantWrite } from '../services/background-write.js';
 import { readPartitionRegistry } from '../services/data-partition.service.js';
 import { getPartitionStore } from '../services/partition-write-router.js';
-import { findLinkedEmployeeForUser, mapEmployeeRecord } from './employee-mapper.js';
+import { findLinkedEmployeeForUser, mapEmployeeRecord, maskEmployeeForPerms } from './employee-mapper.js';
 import {
   deleteContractFromDisk,
   evictContractCache,
@@ -78,13 +79,20 @@ export async function cleanupProbationShiftsAfterOfficial(ctx: AppContext, emp: 
   return removed;
 }
 
+function assertCanReadContracts(request: Parameters<typeof assertBranchAccess>[0], ctx: AppContext, emp: Employee): void {
+  const perms = request.auth!.permissions;
+  if (perms.has('employee.manage') || perms.has('system.config')) {
+    assertBranchAccess(request, emp.branch_id);
+    return;
+  }
+  const myEmp = findLinkedEmployeeForUser(request.auth!.user, ctx);
+  if (!myEmp || myEmp.id !== emp.id) throw Errors.forbidden('Bạn chỉ được phép xem hoặc tải hợp đồng lao động của chính mình');
+}
+
 export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/admin/employees/:id/contracts', { preHandler: requireAuth() }, async (request) => {
-    const { id } = request.params as { id: string }, user = request.auth!.user, emp = findEmployeeOrThrow(ctx, id);
-    if (isEmployeeRole(user.role)) {
-      const myEmp = findLinkedEmployeeForUser(user, ctx);
-      if (!myEmp || myEmp.id !== emp.id) throw Errors.forbidden('Bạn chỉ được phép xem hợp đồng lao động của chính mình');
-    } else assertBranchAccess(request, emp.branch_id);
+    const { id } = request.params as { id: string }, emp = findEmployeeOrThrow(ctx, id);
+    assertCanReadContracts(request, ctx, emp);
     const localItems = parseEmployeeContracts(emp.contracts_json);
     const synced = localItems.length > 0 ? localItems : await syncEmployeeContractsWithDrive(ctx, emp);
     if (localItems.length > 0) void runBackgroundSideEffect(() => syncEmployeeContractsWithDrive(ctx, emp));
@@ -93,11 +101,8 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
   });
 
   app.get('/api/admin/employees/:id/contracts/:contractId', { preHandler: requireAuth() }, async (request) => {
-    const { id, contractId } = request.params as { id: string; contractId: string }, user = request.auth!.user, emp = findEmployeeOrThrow(ctx, id);
-    if (isEmployeeRole(user.role)) {
-      const myEmp = findLinkedEmployeeForUser(user, ctx);
-      if (!myEmp || myEmp.id !== emp.id) throw Errors.forbidden('Bạn chỉ được phép xem hợp đồng lao động của chính mình');
-    } else assertBranchAccess(request, emp.branch_id);
+    const { id, contractId } = request.params as { id: string; contractId: string }, emp = findEmployeeOrThrow(ctx, id);
+    assertCanReadContracts(request, ctx, emp);
     let items = parseEmployeeContracts(emp.contracts_json);
     let target = contractId === 'electronic' ? (items[0] ?? null) : items.find((c) => c.id === contractId);
     if (!target) {
@@ -117,11 +122,8 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
 
   app.get('/api/admin/employees/:id/contracts/:contractId/file', { preHandler: requireAuth() }, async (request, reply) => {
     const { id, contractId } = request.params as { id: string; contractId: string }, { download } = (request.query as { download?: string }) ?? {};
-    const user = request.auth!.user, emp = findEmployeeOrThrow(ctx, id);
-    if (isEmployeeRole(user.role)) {
-      const myEmp = findLinkedEmployeeForUser(user, ctx);
-      if (!myEmp || myEmp.id !== emp.id) throw Errors.forbidden('Bạn chỉ được phép tải hợp đồng lao động của chính mình');
-    } else assertBranchAccess(request, emp.branch_id);
+    const emp = findEmployeeOrThrow(ctx, id);
+    assertCanReadContracts(request, ctx, emp);
     let items = parseEmployeeContracts(emp.contracts_json);
     let target = contractId === 'electronic' ? (items[0] ?? null) : items.find((c) => c.id === contractId);
     if (!target) {
@@ -131,7 +133,8 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
     if (contractId !== 'electronic' && !target) throw Errors.notFound('Hợp đồng lao động', contractId);
     const { buffer, mime } = await resolveContractFileBuffer(ctx, emp, target);
     const fileName = target?.fileName || `${emp.employee_code}_Hop_dong_lao_dong.pdf`, disp = download === '1' || download === 'true' ? 'attachment' : 'inline';
-    reply.header('Content-Type', mime).header('Content-Length', buffer.length).header('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    reply.header('Content-Type', mime).header('Content-Length', buffer.length).header('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(fileName)}`)
+      .header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox').header('Cache-Control', 'private, max-age=3600');
     return reply.send(buffer);
   });
 
@@ -186,7 +189,7 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
     const next = current.filter((c) => c.id !== contractId);
     evictContractCache([contractId, target.driveFileId]);
     if (target.localBackupPath) {
-      await deleteContractFromDisk(ctx, emp.employee_code.replace(/[^a-zA-Z0-9_-]/g, ''), target.localBackupPath.split('/').pop());
+      await deleteContractFromDisk(ctx, emp.employee_code.replace(/[^a-zA-Z0-9_-]/g, ''), basename(target.localBackupPath));
     }
     await ctx.db.employees.update(emp.id, emp.version, { contracts_json: JSON.stringify(next) }, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), { action: 'employee.contract.delete', entity: 'EMPLOYEES', entityId: emp.id, before: { contractId, fileName: target.fileName } });
@@ -198,7 +201,7 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
     assertBranchAccess(request, emp.branch_id);
     const updated = await ctx.db.employees.update(emp.id, emp.version, { emergency_leave_grant_count: body.grant_count }, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), { action: 'employee.grant_emergency_leave', entity: 'EMPLOYEES', entityId: emp.id, after: { emergency_leave_grant_count: updated.emergency_leave_grant_count, note: body.note } });
-    return sendSuccess(request, `Đã cấp ${body.grant_count} lượt quyền xin nghỉ đột xuất cho ${updated.full_name}`, { ...mapEmployeeRecord(updated, ctx), emergency_leave_grant_count: updated.emergency_leave_grant_count, emergencyLeaveGrantCount: updated.emergency_leave_grant_count });
+    return sendSuccess(request, `Đã cấp ${body.grant_count} lượt quyền xin nghỉ đột xuất cho ${updated.full_name}`, { ...maskEmployeeForPerms(mapEmployeeRecord(updated, ctx), request.auth!.permissions), emergency_leave_grant_count: updated.emergency_leave_grant_count, emergencyLeaveGrantCount: updated.emergency_leave_grant_count });
   });
 
   app.post('/api/admin/employees/:id/meet-evaluation', { preHandler: requirePermission('employee.manage', 'employee.promote', 'interview.manage') }, async (request) => {
@@ -207,6 +210,6 @@ export function registerEmployeeContractRoutes(app: FastifyInstance, ctx: AppCon
     const meetNote = (body.probation_meet_note ?? body.note ?? 'Đã hoàn tất đánh giá vấn đáp Google Meet cuối kỳ thử việc').trim();
     const updated = await ctx.db.employees.update(emp.id, emp.version, { probation_meet_done: body.probation_meet_done, probation_meet_note: meetNote }, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), { action: 'employee.meet_evaluation', entity: 'EMPLOYEES', entityId: emp.id, after: { probation_meet_done: updated.probation_meet_done, probation_meet_note: updated.probation_meet_note } });
-    return sendSuccess(request, `Đã ghi nhận kết quả vấn đáp Google Meet cho ${updated.full_name}`, { ...mapEmployeeRecord(updated, ctx), probation_meet_done: updated.probation_meet_done, probation_meet_note: updated.probation_meet_note, probationMeetDone: updated.probation_meet_done, probationMeetNote: updated.probation_meet_note });
+    return sendSuccess(request, `Đã ghi nhận kết quả vấn đáp Google Meet cho ${updated.full_name}`, { ...maskEmployeeForPerms(mapEmployeeRecord(updated, ctx), request.auth!.permissions), probation_meet_done: updated.probation_meet_done, probation_meet_note: updated.probation_meet_note, probationMeetDone: updated.probation_meet_done, probationMeetNote: updated.probation_meet_note });
   });
 }

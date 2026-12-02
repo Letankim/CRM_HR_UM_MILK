@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEMO_PIN } from '../data/memory-seed.js';
 import type { Database } from '../data/database.js';
 import { sweepExpiredShiftsAndMarkAbsent } from '../services/shift-absent-scanner.js';
 import { buildTestApp, type TestAppContext } from '../test-utils/build-test-app.js';
@@ -77,8 +78,10 @@ describe('Lịch làm việc (HR-07, STR-03) & CRUD Khung ca', () => {
     await sweepExpiredShiftsAndMarkAbsent(db, 'test-scanner', { nowDate: '2027-10-20', nowHm: '12:30' });
     expect(db.shiftAssignments.get(shiftId)?.status).toBe('ABSENT');
 
+    const ownerUser = db.users.find((u) => u.id === emp.user_id || u.employee_id === emp.employee_code)!;
+    const ownerHeaders = { cookie: (await t.login(ownerUser.phone || '0901000001', DEMO_PIN, 'employee')).cookie, 'x-umbm-client': 'web' };
     const lockedCheckIn = await app.inject({
-      method: 'POST', url: '/api/attendance/check', headers: hrHeaders,
+      method: 'POST', url: '/api/attendance/check', headers: ownerHeaders,
       payload: { assignment_id: shiftId, kind: 'CHECK_IN', lat: branch.lat, lng: branch.lng, selfie_source: 'LIVE_CAMERA' },
     });
     expect(lockedCheckIn.statusCode).toBe(400);

@@ -9,8 +9,9 @@ import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
-import { dayjs, nowIso } from '../lib/time.js';
-import { auditContext, requirePermission } from '../plugins/auth-context.js';
+import { dayjs, nowIso, vnNow } from '../lib/time.js';
+import { assertBranchAccess, auditContext, filterByBranch, requirePermission } from '../plugins/auth-context.js';
+import { webOrigin } from '../services/account-email-dispatcher.js';
 import { queueInterviewEmails } from '../services/action-email-dispatcher.js';
 import { sweepUpcomingInterviewReminders } from '../services/interview-reminder.service.js';
 import { findInterviewTimeOverlaps, notifyInterviewParticipants, parseInterviewWindowMs, parseRawInterviewers, resolveInterviewerLabel, resolveInterviewerRecipients } from '../services/interview-schedule-helper.js';
@@ -18,12 +19,7 @@ import { ensureInterviewRsvpUrl, listHrZaloAccounts, resolveZaloAccountByIdOrDef
 import { autoOnboardPassedCandidate } from '../services/interview-onboarding.service.js';
 import { resolveStaffGroupLabel } from './employee-mapper.js';
 
-const zCreateInterviewBody = z.object({
-  candidate_id: z.string().trim().min(1), interviewer_id: z.union([z.string().trim(), z.array(z.string().trim())]).optional(),
-  interviewer_ids: z.array(z.string().trim()).optional(), scheduled_at: z.string().trim().optional(),
-  start_at: z.string().trim().optional(), duration_minutes: z.coerce.number().int().min(5).max(240).default(30),
-  meet_link: z.string().optional().default(''), zalo_account_id: z.string().trim().optional().default(''), candidate_zalo_id: z.string().trim().optional().default(''),
-});
+const zCreateInterviewBody = z.object({ candidate_id: z.string().trim().min(1), interviewer_id: z.union([z.string().trim(), z.array(z.string().trim())]).optional(), interviewer_ids: z.array(z.string().trim()).optional(), scheduled_at: z.string().trim().optional(), start_at: z.string().trim().optional(), duration_minutes: z.coerce.number().int().min(5).max(240).default(30), meet_link: z.string().optional().default(''), zalo_account_id: z.string().trim().optional().default(''), candidate_zalo_id: z.string().trim().optional().default('') });
 
 const zEvaluateInterviewBody = z.object({
   version: z.coerce.number().int().min(1), experience_track: z.enum(INTERVIEW_EXPERIENCE_TRACKS).optional(),
@@ -43,17 +39,15 @@ const zDeleteBody = z.object({ version: z.coerce.number().int().min(1).optional(
 export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/api/admin/interviews', { preHandler: requirePermission('interview.manage', 'candidate.manage') }, async (request) => {
     void sweepUpcomingInterviewReminders(ctx).catch(() => undefined);
-    const query = zListQueryBase.extend({
-      branch_id: z.string().trim().optional(), decision: z.string().trim().optional(),
-      status: z.string().trim().optional(), experience_track: z.string().trim().optional(),
-    }).parse(request.query ?? {});
+    const query = zListQueryBase.extend({ branch_id: z.string().trim().optional(), decision: z.string().trim().optional(), status: z.string().trim().optional(), experience_track: z.string().trim().optional() }).parse(request.query ?? {});
 
     const zaloAccounts = await listHrZaloAccounts(ctx);
     const zaloMap = new Map(zaloAccounts.map((a) => [a.id, a]));
     const defaultZalo = zaloAccounts.find((a) => a.is_default && a.status === 'ACTIVE') ?? zaloAccounts[0];
 
-    const reqOrigin = String(request.headers['x-umbm-origin'] || request.headers.origin || '').trim();
-    const items = ctx.db.interviews.all().map((iv) => {
+    const rawOrigin = String(request.headers['x-umbm-origin'] || request.headers.origin || '').trim(), allowedOrigins = new Set([webOrigin(ctx), ...ctx.env.CORS_ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)]), reqOrigin = allowedOrigins.has(rawOrigin) ? rawOrigin : webOrigin(ctx);
+    const scopedInterviews = filterByBranch(request, ctx.db.interviews.all(), (iv) => iv.branch_id || (ctx.db.candidates.get(iv.candidate_id)?.branch_pref ?? 'ALL'));
+    const items = scopedInterviews.map((iv) => {
       const cand = ctx.db.candidates.get(iv.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === iv.candidate_id);
       const branchId = iv.branch_id || cand?.branch_pref || '', branch = ctx.db.branches.get(branchId);
       const track: InterviewExperienceTrack = iv.decision !== 'PENDING' ? (iv.experience_track || inferCandidateExperienceTrack(cand?.experience_note)) : (iv.experience_track === 'EXPERIENCED' ? 'EXPERIENCED' : inferCandidateExperienceTrack(cand?.experience_note));
@@ -92,6 +86,7 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = zCreateInterviewBody.parse(request.body);
     const cand = ctx.db.candidates.get(body.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === body.candidate_id);
     if (!cand) throw Errors.fieldValidation('candidate_id', 'INVALID_VALUE', 'Không tìm thấy ứng viên', body.candidate_id);
+    if (cand.branch_pref && cand.branch_pref !== 'ALL') assertBranchAccess(request, cand.branch_pref);
     if (ctx.db.interviews.find((iv) => (iv.candidate_id === cand.id || iv.candidate_id === cand.candidate_code) && iv.status !== 'CANCELLED')) {
       throw Errors.fieldValidation('candidate_id', 'DUPLICATE_VALUE', 'Ứng viên này đã có lịch phỏng vấn. Vui lòng chỉnh sửa lịch phỏng vấn hiện có.', body.candidate_id);
     }
@@ -104,7 +99,7 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
     const overlaps = findInterviewTimeOverlaps(ctx, { startAt, durationMinutes: body.duration_minutes, rawInterviewers });
     if (overlaps.interviewerConflicts.length > 0) throw Errors.fieldValidation('scheduled_at', 'DUPLICATE_VALUE', overlaps.interviewerConflicts[0]!.message, startAt);
     const slotLocal = `${win.dateStr} ${win.startHm}`;
-    if (slotLocal < dayjs().format('YYYY-MM-DD HH:mm')) throw Errors.fieldValidation('scheduled_at', 'OUT_OF_RANGE', 'Không được chọn thời gian phỏng vấn trong quá khứ', startAt);
+    if (slotLocal < vnNow().format('YYYY-MM-DD HH:mm')) throw Errors.fieldValidation('scheduled_at', 'OUT_OF_RANGE', 'Không được chọn thời gian phỏng vấn trong quá khứ', startAt);
 
     const meetLink = body.meet_link || 'https://meet.google.com/umb-milk-hr', actorId = request.auth!.user.id;
     const initialTrack = inferCandidateExperienceTrack(cand.experience_note);
@@ -139,13 +134,14 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
     const cand = ctx.db.candidates.get(before.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === before.candidate_id);
     const actorId = request.auth!.user.id;
     const effVersion = before.updated_by === 'interview-reminder' && before.version === body.version + 1 ? before.version : body.version;
+    const ivBranch = before.branch_id || cand?.branch_pref; if (ivBranch && ivBranch !== 'ALL') assertBranchAccess(request, ivBranch);
 
     if (body.reschedule_requested !== undefined || body.candidate_confirmed !== undefined || body.scheduled_at || body.interviewer_ids || body.interviewer_id || body.duration_minutes !== undefined || body.meet_link !== undefined || body.zalo_account_id !== undefined || body.candidate_zalo_id !== undefined) {
       const nextStart = body.scheduled_at || before.start_at, nextDuration = body.duration_minutes ?? (before.duration_minutes || 30);
       const win = parseInterviewWindowMs(nextStart, nextDuration);
       if (!win) throw Errors.fieldValidation('scheduled_at', 'INVALID_VALUE', 'Thời gian phỏng vấn không hợp lệ', nextStart);
       const slotLocal = `${win.dateStr} ${win.startHm}`;
-      if (body.scheduled_at && body.scheduled_at.slice(0, 16) !== before.start_at.slice(0, 16) && slotLocal < dayjs().format('YYYY-MM-DD HH:mm')) {
+      if (body.scheduled_at && body.scheduled_at.slice(0, 16) !== before.start_at.slice(0, 16) && slotLocal < vnNow().format('YYYY-MM-DD HH:mm')) {
         throw Errors.fieldValidation('scheduled_at', 'OUT_OF_RANGE', 'Không được chọn thời gian đổi lịch phỏng vấn trong quá khứ', nextStart);
       }
       const nextInterviewers = parseRawInterviewers(body.interviewer_ids, body.interviewer_id, before.interviewer_id);
@@ -210,6 +206,7 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
   app.delete('/api/admin/interviews/:id', { preHandler: requirePermission('interview.manage') }, async (request) => {
     const { id } = request.params as { id: string }, body = zDeleteBody.parse(request.body ?? {}), before = ctx.db.interviews.get(id);
     if (!before) throw Errors.notFound('Lịch phỏng vấn', id);
+    const delBranch = before.branch_id || ctx.db.candidates.get(before.candidate_id)?.branch_pref; if (delBranch && delBranch !== 'ALL') assertBranchAccess(request, delBranch);
     await ctx.db.interviews.softDelete(id, body.version ?? before.version, request.auth!.user.id);
     const cand = ctx.db.candidates.get(before.candidate_id);
     if (cand && cand.status === 'INTERVIEW_SCHEDULED') await ctx.db.candidates.update(cand.id, cand.version, { status: 'CONTACTED' }, request.auth!.user.id);

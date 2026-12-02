@@ -21,6 +21,7 @@ import {
 } from '../services/payroll-signature-workflow.service.js';
 import { exportPeriodPayslipsZip, exportSinglePayslipPdf } from '../services/payslip-zip-exporter.js';
 import { findAllLinkedEmployeesForUser } from './employee-mapper.js';
+import { assertPayrollMediaAccess } from './payroll-media-allowlist.js';
 import { withPeriodLabel } from './payroll-periods.routes.js';
 import { isOwnPayslip, mapPayslipWithTicket } from './payslips.routes.js';
 
@@ -69,20 +70,12 @@ const zExportZipBody = z.object({
 });
 
 export async function payrollSignatureRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.get('/api/payroll/media/:fileId', async (request, reply) => {
+  app.get('/api/payroll/media/:fileId', { preHandler: requireAuth() }, async (request, reply) => {
     const { fileId } = request.params as { fileId: string };
-    const isBankQr = fileId.includes('_bankqr_') || ctx.db.employees.all(true).some((e) => e.bank_qr_file_id === fileId);
-    if (isBankQr) {
-      if (!request.auth) throw Errors.unauthorized();
-      const actor = request.auth.user;
-      const isOwnQr = findAllLinkedEmployeesForUser(actor, ctx).some((e) => e.bank_qr_file_id === fileId);
-      if (!isOwnQr && actor.role !== 'FINANCE') {
-        throw Errors.forbidden('Chỉ vai trò Kế toán mới được phép xem và quét Mã QR Ngân hàng của nhân sự');
-      }
-    }
+    assertPayrollMediaAccess(ctx, request, fileId);
     const media = await loadPayrollMediaBuffer(ctx, fileId);
     if (!media) throw Errors.notFound('Hình ảnh chữ ký / mã QR trên Google Drive', fileId);
-    return reply.header('Content-Type', media.mimeType).header('Cache-Control', 'private, max-age=86400').send(media.buffer);
+    return reply.header('Content-Type', media.mimeType).header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox').header('Cache-Control', 'private, max-age=86400').send(media.buffer);
   });
 
   app.get('/api/admin/payroll/admin-signature', { preHandler: requirePermission('payroll.read', 'payroll.manage', 'system.config') }, async (request) => {

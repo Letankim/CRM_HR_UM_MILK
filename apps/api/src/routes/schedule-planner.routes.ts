@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { addDaysYmd, DEFAULT_SHIFT_LABELS, EMPLOYEE_STAGE_LABELS, evaluateOffWindow, mondayOfWeek, REQUEST_STATUS_LABELS, STATUS_VISUAL_MAP, weekDates, type DefaultShiftCode, type Employee, type EmployeeStage, type LeaveRequest, type ShiftAssignment } from '@umbm/shared';
+import { addDaysYmd, evaluateOffWindow, mondayOfWeek, weekDates, type Employee, type LeaveRequest, type ShiftAssignment } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
@@ -9,72 +9,23 @@ import { assertBranchAccess, auditContext, filterByBranch, requirePermission } f
 import { SocketEvents } from '../realtime/realtime.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { loadShiftsAcrossPartitions } from '../services/historical-shifts-loader.js';
-import { evaluateLeaveRequestConflict, summarizeWeekOffConflicts } from '../services/leave-conflict-detector.js';
+import { summarizeWeekOffConflicts } from '../services/leave-conflict-detector.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
 import { getOperationSettings } from '../services/operations-settings.service.js';
-import { extractMonthKeyFromDate, getPartitionStore, insertPartitionAwareRecord, preloadEmployeePartitionStores, resolveTargetMonthForRecord, updatePartitionAwareRecord } from '../services/partition-write-router.js';
+import { preloadEmployeePartitionStores } from '../services/partition-write-router.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
-import { collectLeavesInRangeAcrossPartitions, getShiftStoreForDate, planOfficialWeek, planProbationCycle, type PlannedShift, type PlanIssue, type PlanResult } from '../services/schedule-auto-planner.js';
+import { collectLeavesInRangeAcrossPartitions, getShiftStoreForDate, planOfficialWeek, planProbationCycle, type PlannedShift, type PlanIssue } from '../services/schedule-auto-planner.js';
 import { summarizeOfficialEmployeeWeekLoads } from '../services/schedule-fairness.js';
 import { findProbationLock, findWeekLock, isCountedWorkShift, isProbationShift, matchEmp, probationLockCode, resolveProbationCycle, weekLockCode } from '../services/schedule-rules.js';
-import { clearShiftAttendanceOnWorkflowOverride, getVnNowDateAndHm } from '../services/shift-absent-scanner.js';
+import { getVnNowDateAndHm } from '../services/shift-absent-scanner.js';
 import { executeSchedulePlannerCleanup, type CleanupAction } from '../services/weekly-off-gate.service.js';
-import { emitScheduleRealtime, findBranchShiftTemplate, resolveEmployeeBranchId } from './account-employee-sync.js';
+import { emitScheduleRealtime, resolveEmployeeBranchId } from './account-employee-sync.js';
+import { applyPlannerPlan, enrichPlannedShifts, mapPlannerExistingShift, mapPlannerOff, OFF_ACTIVE_STATUSES, preloadRangeStores } from './schedule-planner-helpers.js';
 
 const zWeekQuery = z.object({ week_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày đầu tuần phải theo định dạng YYYY-MM-DD').optional(), branch_id: z.string().trim().optional().default('ALL'), refresh: z.string().optional() });
 const zWeekLockBody = z.object({ week_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày đầu tuần phải theo định dạng YYYY-MM-DD'), branch_id: z.string().trim().optional().default('ALL'), note: z.string().trim().max(300).optional().default('') });
 const zProbationLockBody = z.object({ employee_id: z.string().trim().min(1, 'Vui lòng chọn nhân viên thử việc'), note: z.string().trim().max(300).optional().default('') });
 const zCleanupBody = z.object({ week_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày đầu tuần phải theo định dạng YYYY-MM-DD').optional(), branch_id: z.string().trim().optional().default('ALL'), action: z.enum(['CLEAN_STALE_DRAFTS', 'DEDUPE_SHIFTS', 'BACKFILL_NEW_OFFICIAL']).optional(), actions: z.array(z.enum(['CLEAN_STALE_DRAFTS', 'DEDUPE_SHIFTS', 'BACKFILL_NEW_OFFICIAL'])).optional() });
-const OFF_ACTIVE = new Set(['PENDING', 'DRAFT', 'APPROVED']);
-
-function mapOff(ctx: AppContext, l: LeaveRequest) {
-  const emp = ctx.db.employees.get(l.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === l.employee_id);
-  const bId = emp?.branch_id ?? l.branch_id, br = ctx.db.branches.get(bId), offConflict = evaluateLeaveRequestConflict(ctx, l);
-  return { id: l.id, version: l.version, requestCode: l.request_code, leaveDate: l.leave_date, status: l.status, statusLabel: REQUEST_STATUS_LABELS[l.status], reason: l.reason, employeeId: emp?.id ?? l.employee_id, employeeCode: emp?.employee_code ?? l.employee_id, employeeName: emp?.full_name ?? 'Nhân sự', stage: emp?.stage ?? l.employee_stage, branchId: bId, branchCode: br?.code ?? '', branchName: br?.name ?? 'Chi nhánh', shiftCode: offConflict.shiftCode, shiftLabel: offConflict.shiftLabel, offConflict };
-}
-
-function mapExistingShift(ctx: AppContext, a: ShiftAssignment) {
-  const emp = ctx.db.employees.get(a.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === a.employee_id);
-  const bId = resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id), br = ctx.db.branches.get(bId);
-  const tpl = (a.shift_template_id ? ctx.db.shiftTemplates.get(a.shift_template_id) : undefined) ?? findBranchShiftTemplate(ctx, a.shift_code, bId);
-  const stage = (emp?.stage ?? a.employee_stage) as EmployeeStage;
-  return { id: a.id, employeeId: emp?.id ?? a.employee_id, employeeCode: emp?.employee_code ?? a.employee_id, employeeName: emp?.full_name ?? 'Nhân sự', stage, stageLabel: EMPLOYEE_STAGE_LABELS[stage] ?? 'Nhân sự', branchId: bId, branchCode: br?.code ?? '', branchName: br?.name ?? 'Chi nhánh', workDate: a.work_date, shiftCode: a.shift_code, shiftLabel: tpl?.name ?? DEFAULT_SHIFT_LABELS[a.shift_code as DefaultShiftCode] ?? a.shift_code, startAt: a.start_at || tpl?.start_time || '07:00', endAt: a.end_at || tpl?.end_time || '12:00', hours: a.scheduled_hours || tpl?.standard_hours || 5, status: a.status, statusLabel: STATUS_VISUAL_MAP[a.status]?.label ?? a.status, source: a.source, note: a.note ?? '' };
-}
-const enrichPlanned = (ctx: AppContext, list: PlannedShift[]) =>
-  list.map((p) => ({ ...p, branchCode: ctx.db.branches.get(p.branchId)?.code ?? '', branchName: p.branchName ?? ctx.db.branches.get(p.branchId)?.name ?? 'Chi nhánh', stageLabel: EMPLOYEE_STAGE_LABELS[p.stage] ?? 'Nhân sự' }));
-
-async function preloadRangeStores(ctx: AppContext, start: string, end: string, actorId = 'system') {
-  const mks = Array.from(new Set([extractMonthKeyFromDate(start), extractMonthKeyFromDate(end), resolveTargetMonthForRecord(ctx.db, 'SHIFT_ASSIGNMENTS', { work_date: start }, start), resolveTargetMonthForRecord(ctx.db, 'SHIFT_ASSIGNMENTS', { work_date: end }, end)]));
-  await Promise.all(mks.flatMap((mk) => [getPartitionStore(ctx.db, 'SHIFT_ASSIGNMENTS', mk, actorId), getPartitionStore(ctx.db, 'LEAVE_REQUESTS', mk, actorId)]));
-}
-
-async function applyPlan(ctx: AppContext, plan: PlanResult, lock: { code: string; branchId: string; weekStart: string; weekEnd: string; kind: 'WEEKLY' | 'PROBATION_12_DAYS'; note: string }, actorId: string) {
-  const now = nowIso(), pendingOffs = plan.offRequests.filter((l) => l.status === 'PENDING' || l.status === 'DRAFT'), totalApprovedOffs = plan.offRequests.filter((l) => OFF_ACTIVE.has(l.status)).length;
-  await preloadRangeStores(ctx, lock.weekStart, lock.weekEnd, actorId);
-  if (pendingOffs.length > 0) {
-    const offDecisionNote = lock.note ? `Đã duyệt khi HR chốt lịch: ${lock.note}` : 'Đã duyệt khi HR chốt lịch & tự động sắp ca';
-    for (const l of pendingOffs) await updatePartitionAwareRecord<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', l.id, l.version, { status: 'APPROVED', decided_by: actorId, decided_at: now, decision_reason: offDecisionNote }, l.leave_date, actorId);
-  }
-  for (const off of plan.offRequests) {
-    const emp = ctx.db.employees.get(off.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === off.employee_id), shStore = getShiftStoreForDate(ctx, off.leave_date);
-    for (const s of shStore.filter((a) => a.work_date === off.leave_date && isCountedWorkShift(a) && (a.employee_id === off.employee_id || Boolean(emp && matchEmp(emp)(a.employee_id))))) {
-      await shStore.softDelete(s.id, s.version, actorId); await clearShiftAttendanceOnWorkflowOverride(ctx.db, s, actorId, 'Đã duyệt đơn nghỉ OFF khi HR chốt lịch');
-    }
-  }
-  for (const p of plan.planned) {
-    const shStore = getShiftStoreForDate(ctx, p.workDate);
-    for (const d of shStore.filter((a) => a.status === 'DRAFT' && a.work_date === p.workDate && a.shift_code === p.shiftCode && resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id) === p.branchId)) await shStore.softDelete(d.id, d.version, actorId);
-  }
-  const created = await Promise.all(plan.planned.map((p) => insertPartitionAwareRecord<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', {
-    schedule_week_id: lock.code, employee_id: p.employeeId, branch_id: p.branchId, work_date: p.workDate, shift_template_id: p.templateId, start_at: p.startAt, end_at: p.endAt, status: 'PUBLISHED', source: 'AUTO_PLAN', employee_stage: p.stage, day_type: 'WORK', shift_code: p.shiftCode,
-    scheduled_hours: p.hours, swapped_from_employee_id: '', replacement_for_employee_id: '', published_at: now, note: p.isCoverShift ? 'Tự động điều phối bù ca OFF để đủ 1 người/ca khi HR chốt lịch' : 'Tự động sắp ca theo ca mặc định (1 người/ca) khi HR chốt lịch', linked_assignment_id: '',
-  }, p.workDate, actorId)));
-  const existing = ctx.db.scheduleWeeks.find((w) => w.code === lock.code);
-  const record = { branch_id: lock.branchId, week_start: lock.weekStart, week_end: lock.weekEnd, status: 'PUBLISHED' as const, published_by: actorId, published_at: now, code: lock.code, schedule_kind: lock.kind, store_confirmed_by: '', store_confirmed_at: '', locked_at: now, note: lock.note || `Đã xếp ${created.length} ca · Duyệt ${totalApprovedOffs} đơn OFF · ${plan.issues.length} cảnh báo` };
-  if (existing) await ctx.db.scheduleWeeks.update(existing.id, existing.version, record, actorId);
-  else await ctx.db.scheduleWeeks.insert(record, actorId);
-  return { createdCount: created.length, approvedOffCount: totalApprovedOffs, createdIds: created.map((c) => c.id) };
-}
 
 export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContext) {
   const readPerms = [requirePermission('schedule.read', 'schedule.propose', 'schedule.publish', 'leave.approve'), async (req: FastifyRequest) => {
@@ -95,7 +46,8 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
     const settings = getOperationSettings(ctx.db), { todayStr, nowHm } = getVnNowDateAndHm(), offWindow = evaluateOffWindow(settings, todayStr, nowHm);
     const weekStart = q.week_start ? mondayOfWeek(q.week_start) : offWindow.targetWeekStart, weekEnd = addDaysYmd(weekStart, 6), dates = weekDates(weekStart);
     const historicalShifts = await preloadWeekHistory(weekStart, weekEnd, q.refresh === '1'), allWeekLeaves = collectLeavesInRangeAcrossPartitions(ctx, dates);
-    const weekShiftPool = Array.from(new Map(dates.flatMap((d) => getShiftStoreForDate(ctx, d).filter((a) => a.work_date === d)).map((a) => [a.id, a])).values());
+    const keepOnActive = ctx.db.partitionMonth === '';
+    const weekShiftPool = Array.from(new Map(dates.flatMap((d) => getShiftStoreForDate(ctx, d, keepOnActive).filter((a) => a.work_date === d)).map((a) => [a.id, a])).values());
     const { accessible: accessibleBranches, targets: targetBranches } = resolveTargetBranches(request, q.branch_id);
     const branchStatuses = accessibleBranches.map((b) => {
       const lk = findWeekLock(ctx, b.id, weekStart);
@@ -105,12 +57,12 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
 
     for (const b of targetBranches) {
       const bLocked = Boolean(findWeekLock(ctx, b.id, weekStart)), bEmps = ctx.db.employees.filter((e) => e.branch_id === b.id && e.stage !== 'PROBATION');
-      const bOffs = allWeekLeaves.filter((l) => OFF_ACTIVE.has(l.status) && l.leave_date >= weekStart && l.leave_date <= weekEnd && bEmps.some((e) => matchEmp(e)(l.employee_id)));
+      const bOffs = allWeekLeaves.filter((l) => OFF_ACTIVE_STATUSES.has(l.status) && l.leave_date >= weekStart && l.leave_date <= weekEnd && bEmps.some((e) => matchEmp(e)(l.employee_id)));
       offRaw.push(...bOffs);
       const bShifts = weekShiftPool.filter((a) => a.work_date >= weekStart && a.work_date <= weekEnd && a.status !== 'DRAFT' && !isProbationShift(ctx, a) && isCountedWorkShift(a) && resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id) === b.id);
       if (bLocked) existingRaw.push(...bShifts);
       else {
-        const bPlan = planOfficialWeek(ctx, { weekStart, branchId: b.id, historicalShifts });
+        const bPlan = planOfficialWeek(ctx, { weekStart, branchId: b.id, historicalShifts, preferActivePartition: keepOnActive });
         plannedRaw.push(...bPlan.planned); issues.push(...bPlan.issues);
         existingRaw.push(...bShifts.filter((a) => !bOffs.some((l) => l.leave_date === a.work_date && (a.employee_id === l.employee_id || bEmps.some((e) => matchEmp(e)(a.employee_id) && matchEmp(e)(l.employee_id))))));
       }
@@ -118,7 +70,7 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
 
     const directLock = findWeekLock(ctx, q.branch_id, weekStart), allLocked = Boolean(directLock) || (targetBranches.length > 0 && targetBranches.every((b) => Boolean(findWeekLock(ctx, b.id, weekStart))));
     const firstLock = directLock ?? (allLocked ? targetBranches.map((b) => findWeekLock(ctx, b.id, weekStart)).find(Boolean) : undefined), targetBranchIds = targetBranches.map((b) => b.id);
-    const offRequests = offRaw.map((l) => mapOff(ctx, l)), existingShifts = existingRaw.map((a) => mapExistingShift(ctx, a)), planned = enrichPlanned(ctx, plannedRaw);
+    const offRequests = offRaw.map((l) => mapPlannerOff(ctx, l)), existingShifts = existingRaw.map((a) => mapPlannerExistingShift(ctx, a)), planned = enrichPlannedShifts(ctx, plannedRaw);
     const offConflicts = summarizeWeekOffConflicts(ctx, { weekStart, weekEnd, branchIds: targetBranchIds });
     const employeeLoads = summarizeOfficialEmployeeWeekLoads(ctx, { weekStart, weekEnd, branchIds: targetBranchIds, existingShifts: existingRaw, plannedShifts: planned, offEmployeeIdsByDate: offRequests, historicalShifts });
     return sendSuccess(request, 'Lấy dữ liệu chốt lịch tuần & dự kiến sắp ca thành công', {
@@ -139,12 +91,12 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
     if (unlockedBranches.length === 0) {
       return sendSuccess(request, 'Chi nhánh đã chốt lịch cho tuần này — chỉ xem lại dữ liệu lịch đã chốt, không sinh lại lịch', { weekStart, createdCount: 0, approvedOffCount: 0, createdIds: [], issues: [], alreadyLocked: true });
     }
-    const historicalShifts = await preloadWeekHistory(weekStart, weekEnd);
+    const historicalShifts = await preloadWeekHistory(weekStart, weekEnd), keepOnActive = ctx.db.partitionMonth === '';
     let createdCount = 0, approvedOffCount = 0;
     const createdIds: string[] = [], allIssues: PlanIssue[] = [], empIds = new Set<string>();
     for (const b of unlockedBranches) {
-      const bPlan = planOfficialWeek(ctx, { weekStart, branchId: b.id, historicalShifts });
-      const res = await applyPlan(ctx, bPlan, { code: weekLockCode(b.id, weekStart, ctx.db.partitionMonth), branchId: b.id, weekStart, weekEnd, kind: 'WEEKLY', note: body.note }, actorId);
+      const bPlan = planOfficialWeek(ctx, { weekStart, branchId: b.id, historicalShifts, preferActivePartition: keepOnActive });
+      const res = await applyPlannerPlan(ctx, bPlan, { code: weekLockCode(b.id, weekStart, ctx.db.partitionMonth), branchId: b.id, weekStart, weekEnd, kind: 'WEEKLY', note: body.note }, actorId);
       createdCount += res.createdCount; approvedOffCount += res.approvedOffCount;
       createdIds.push(...res.createdIds); allIssues.push(...bPlan.issues);
       bPlan.planned.forEach((p) => empIds.add(p.employeeId));
@@ -186,12 +138,12 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
     const items = emps.map((emp: Employee) => {
       const plan = planProbationCycle(ctx, emp, todayStr, historicalShifts), lock = findProbationLock(ctx, emp, plan.cycle.start), isEmp = matchEmp(emp), locked = Boolean(lock);
       const completedCount = historicalShifts.filter((a) => isEmp(a.employee_id) && a.day_type !== 'OFF' && a.status === 'COMPLETED').length;
-      const existingShifts = historicalShifts.filter((a) => isEmp(a.employee_id) && a.work_date >= plan.cycle.start && a.work_date <= plan.cycle.end && a.status !== 'DRAFT' && isCountedWorkShift(a)).map((a) => mapExistingShift(ctx, a));
+      const existingShifts = historicalShifts.filter((a) => isEmp(a.employee_id) && a.work_date >= plan.cycle.start && a.work_date <= plan.cycle.end && a.status !== 'DRAFT' && isCountedWorkShift(a)).map((a) => mapPlannerExistingShift(ctx, a));
       const br = ctx.db.branches.get(emp.branch_id);
       return {
         employeeId: emp.id, employeeVersion: emp.version, employeeCode: emp.employee_code, employeeName: emp.full_name, branchId: emp.branch_id, branchCode: br?.code ?? '', branchName: br?.name ?? 'Chi nhánh', defaultShiftCode: emp.default_shift_code,
         cycleStart: plan.cycle.start, cycleEnd: plan.cycle.end, workRequired: plan.cycle.workRequired, offLimit: plan.cycle.offLimit, existingCount: plan.existingCount, completedCount, readyForOfficial: completedCount >= plan.cycle.workRequired,
-        existingShifts, offRequests: plan.offRequests.map((l) => mapOff(ctx, l)), planned: locked ? [] : enrichPlanned(ctx, plan.planned), issues: locked ? [] : plan.issues, isLocked: locked, lockedAt: lock?.locked_at ?? null, lockNote: lock?.note ?? '',
+        existingShifts, offRequests: plan.offRequests.map((l) => mapPlannerOff(ctx, l)), planned: locked ? [] : enrichPlannedShifts(ctx, plan.planned), issues: locked ? [] : plan.issues, isLocked: locked, lockedAt: lock?.locked_at ?? null, lockNote: lock?.note ?? '',
         pendingExtraShifts: historicalShifts.filter((a) => isEmp(a.employee_id) && a.status === 'DRAFT' && a.source === 'PROBATION_EXTRA').length,
       };
     });
@@ -210,7 +162,7 @@ export async function schedulePlannerRoutes(app: FastifyInstance, ctx: AppContex
       return sendSuccess(request, `Chu kỳ thử việc của ${emp.full_name} đã chốt lịch — chỉ xem lại lịch đã chốt`, { createdCount: 0, approvedOffCount: 0, cycleStart: plan.cycle.start, cycleEnd: plan.cycle.end, issues: [], alreadyLocked: true });
     }
     const code = probationLockCode(emp.employee_code, plan.cycle.start, ctx.db.partitionMonth);
-    const result = await applyPlan(ctx, plan, { code, branchId: emp.branch_id, weekStart: plan.cycle.start, weekEnd: plan.cycle.end, kind: 'PROBATION_12_DAYS', note: body.note }, actorId), reqAudit = auditContext(request);
+    const result = await applyPlannerPlan(ctx, plan, { code, branchId: emp.branch_id, weekStart: plan.cycle.start, weekEnd: plan.cycle.end, kind: 'PROBATION_12_DAYS', note: body.note }, actorId), reqAudit = auditContext(request);
     await runBackgroundSideEffect(async () => { await recalculateOpenPeriods(ctx, actorId); await ensureSyncedNotifications(ctx); await ctx.audit.record(reqAudit, { action: 'schedule.probation.lock', entity: 'SCHEDULE_WEEKS', entityId: code, after: { ...result, issues: plan.issues.length } }); });
     emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'SHIFT_APPROVED', message: `HR đã chốt lịch chu kỳ thử việc của ${emp.full_name}`, actorId });
     return sendSuccess(request, `Đã chốt lịch chu kỳ thử việc của ${emp.full_name}: duyệt ${result.approvedOffCount} ngày OFF, xếp ${result.createdCount} ca${plan.issues.length ? ` (${plan.issues.length} cảnh báo)` : ''}`, { ...result, cycleStart: plan.cycle.start, cycleEnd: plan.cycle.end, issues: plan.issues });

@@ -1,5 +1,5 @@
 import {
-  ROLE_LABELS, TICKET_CATEGORIES, TICKET_DEPARTMENT_LABELS,
+  isEmployeeRole, ROLE_LABELS, TICKET_CATEGORIES, TICKET_DEPARTMENT_LABELS,
   TICKET_DEPARTMENTS, TICKET_PRIORITIES, TICKET_STATUSES, type TicketMessage,
 } from '@umbm/shared';
 import type { FastifyInstance } from 'fastify';
@@ -18,7 +18,8 @@ import {
 import {
   emitAndEmailTicketEvent, healOpenPayslipDisputesToTickets, syncPayslipOnTicketStatusChange,
 } from '../services/ticket-notification.service.js';
-import { findLinkedEmployeeForUser } from './employee-mapper.js';
+import { findAllLinkedEmployeesForUser, findLinkedEmployeeForUser } from './employee-mapper.js';
+import { isOwnPayslip } from './payslips.routes.js';
 
 export { canAccessTicket, isTicketAssignedToUser, isTicketRequester, validateAssigneeForDepartment };
 
@@ -94,6 +95,8 @@ export async function ticketRoutes(app: FastifyInstance, ctx: AppContext) {
     if ((body.category === 'PAYSLIP_INQUIRY' || body.related_entity_type === 'PAYSLIP') && relId) {
       const slip = ctx.db.payslips.get(relId);
       if (slip) {
+        const isAllowedSlip = isOwnPayslip(slip, findAllLinkedEmployeesForUser(user, ctx), user) || user.role === 'ADMIN' || request.auth!.permissions.has('payroll.manage');
+        if (!isAllowedSlip) throw Errors.forbidden('Bạn không có quyền gửi khiếu nại cho phiếu lương của nhân sự khác');
         const period = ctx.db.payPeriods.get(slip.period_id);
         if (slip.employee_confirmed_at) throw Errors.conflict('Phiếu lương đính kèm đã được bạn xác nhận đồng ý nên không thể gửi thắc mắc.');
         if (slip.status === 'PAID' || period?.status === 'PAID') throw Errors.conflict('Kỳ lương của phiếu lương đính kèm đã thanh toán hoàn tất nên không thể gửi thắc mắc.');
@@ -105,7 +108,7 @@ export async function ticketRoutes(app: FastifyInstance, ctx: AppContext) {
     const msg: TicketMessage = { id: newId(), sender_user_id: user.id, sender_name: emp?.full_name || user.display_name || user.username, sender_role: ROLE_LABELS[user.role], content: body.description, created_at: nowIso() };
     const created = await ctx.db.supportTickets.insert({
       ticket_code: `TCK-${String(nextNo).padStart(4, '0')}`, requester_user_id: user.id, requester_employee_id: emp?.id || '',
-      branch_id: body.branch_id || emp?.branch_id || (Array.isArray(branchScope) ? branchScope[0] : 'ALL') || 'ALL',
+      branch_id: (isEmployeeRole(user.role) ? '' : body.branch_id) || emp?.branch_id || (Array.isArray(branchScope) ? branchScope[0] : 'ALL') || 'ALL',
       category: body.category, priority: body.priority, target_department: body.target_department, assignee_user_id: body.assignee_user_id.trim(),
       subject: body.subject, description: body.description, related_entity_type: relType, related_entity_id: relId, related_label: relLabel,
       status: 'OPEN', messages_json: JSON.stringify([msg]), resolution_note: '', resolved_by: '', resolved_at: '', closed_at: '',
@@ -179,7 +182,8 @@ export async function ticketRoutes(app: FastifyInstance, ctx: AppContext) {
   app.delete('/api/tickets/:id', { preHandler: requireAuth() }, async (request) => {
     const { id } = request.params as { id: string }, user = request.auth!.user, t = ctx.db.supportTickets.get(id);
     if (!t) throw Errors.notFound('Phiếu hỗ trợ', id);
-    if (user.role !== 'ADMIN' && user.role !== 'HR' && !isTicketRequester(ctx, user, t)) throw Errors.forbidden('Chỉ Quản trị viên, Nhân sự hoặc người tạo mới được xóa phiếu hỗ trợ');
+    const canDel = user.role === 'ADMIN' || isTicketRequester(ctx, user, t) || (user.role === 'HR' && t.target_department === 'HR' && canAccessTicket(ctx, user, request.auth!.branchScope, t));
+    if (!canDel) throw Errors.forbidden('Chỉ Quản trị viên, người tạo hoặc HR xử lý đúng bộ phận mới được xóa phiếu hỗ trợ');
     await ctx.db.supportTickets.softDelete(t.id, t.version, user.id);
     await ensureSyncedNotifications(ctx);
     await ctx.audit.record(auditContext(request), { action: 'ticket.delete', entity: 'SUPPORT_TICKETS', entityId: t.id, before: { code: t.ticket_code } });

@@ -65,39 +65,25 @@ export function resolveTargetMonthForRecord(db: Database, tableName: MonthlyTabl
     const sorted = [...registry].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
     const earliestMonth = sorted[0]!.monthKey, latestMonth = sorted[sorted.length - 1]!.monthKey;
     if (candidate >= latestMonth) return latestMonth;
-    if (candidate < earliestMonth || getCachedPartitionStore(db, tableName, '')) return '';
-    return '';
+    if (candidate < earliestMonth) return '';
+    const prior = [...sorted].reverse().find((r) => r.monthKey <= candidate);
+    return prior ? prior.monthKey : '';
   }
   if (candidate === db.partitionMonth) return candidate;
   if (db.partitionMonth && candidate < db.partitionMonth) return '';
   return db.partitionMonth;
 }
 
-export function getCachedPartitionStore<T extends BaseRecord>(
-  db: Database,
-  tableName: MonthlyTableName,
-  monthKey: string,
-): TableStore<T> | undefined {
-  if (monthKey === db.partitionMonth) {
-    const desc = db.monthlyStores().find((m) => m.base === tableName);
-    return desc?.store as unknown as TableStore<T>;
-  }
-  const cache = partitionStoreCache.get(db);
-  return cache?.get(`${tableName}::${monthKey}`) as unknown as TableStore<T> | undefined;
+export function getCachedPartitionStore<T extends BaseRecord>(db: Database, tableName: MonthlyTableName, monthKey: string): TableStore<T> | undefined {
+  if (monthKey === db.partitionMonth) return db.monthlyStores().find((m) => m.base === tableName)?.store as unknown as TableStore<T>;
+  return partitionStoreCache.get(db)?.get(`${tableName}::${monthKey}`) as unknown as TableStore<T> | undefined;
 }
-
 function getStoreDescriptor(db: Database, tableName: MonthlyTableName) {
   const desc = db.monthlyStores().find((m) => m.base === tableName);
   if (!desc) throw new Error(`Không tìm thấy cấu hình bảng phân vùng: ${tableName}`);
   return desc;
 }
-
-export async function getPartitionStore<T extends BaseRecord>(
-  db: Database,
-  tableName: MonthlyTableName,
-  monthKey: string,
-  actorId = 'system',
-): Promise<TableStore<T>> {
+export async function getPartitionStore<T extends BaseRecord>(db: Database, tableName: MonthlyTableName, monthKey: string, actorId = 'system'): Promise<TableStore<T>> {
   const desc = getStoreDescriptor(db, tableName);
   const cacheKey = `${tableName}::${monthKey}`;
   if (monthKey === db.partitionMonth) {
@@ -122,8 +108,15 @@ export async function getPartitionStore<T extends BaseRecord>(
 
   const promise = (async () => {
     try {
-      const target = await ensureMonthlyTarget(db, monthKey, actorId, false);
+      const target = await ensureMonthlyTarget(db, monthKey, actorId, { createIfMissing: false, verifyRemoteExists: false });
+      if (target.mode === 'ROOT_FILE') {
+        if (db.partitionMonth === '') return desc.store as unknown as TableStore<BaseRecord>;
+        const rootKey = `${tableName}::`;
+        const cachedRoot = cache.get(rootKey);
+        if (cachedRoot) return cachedRoot;
+      }
       const targetRef = target.targetFor(desc);
+      const effectiveKey = target.mode === 'ROOT_FILE' ? `${tableName}::` : cacheKey;
       const store = new TableStore<BaseRecord>(db.gateway, db.queue, {
         spreadsheetKey: 'MONTHLY',
         spreadsheetId: targetRef.spreadsheetId,
@@ -132,7 +125,7 @@ export async function getPartitionStore<T extends BaseRecord>(
         schema: desc.schema as unknown as ZodType<BaseRecord, ZodTypeDef, unknown>,
       });
       await store.load();
-      cache.set(cacheKey, store);
+      cache.set(effectiveKey, store);
       return store;
     } finally {
       inFlight.delete(cacheKey);

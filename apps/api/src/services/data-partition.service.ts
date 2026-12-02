@@ -112,29 +112,24 @@ async function createAndRegisterMonthlyFile(db: Database, monthKey: string, acto
   return { mode: 'MONTHLY_FILE' as const, entry, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: entry.spreadsheetId, tab: m.base }) };
 }
 
-export async function ensureMonthlyTarget(db: Database, monthKey: string, actorId: string, forceMonthlyFile = false) {
-  if (!monthKey) {
-    return { mode: 'ROOT_FILE' as const, entry: null, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: m.defaultSpreadsheetId, tab: m.base }) };
-  }
-  const registry = readPartitionRegistry(db);
-  const existing = registry.find((r) => r.monthKey === monthKey);
+export interface MonthlyTargetOptions { createIfMissing?: boolean; verifyRemoteExists?: boolean; }
+export async function ensureMonthlyTarget(db: Database, monthKey: string, actorId: string, options: boolean | MonthlyTargetOptions = false) {
+  const createIfMissing = typeof options === 'boolean' ? options : (options.createIfMissing ?? false);
+  const verifyRemoteExists = typeof options === 'boolean' ? options : (options.verifyRemoteExists ?? false);
+  const rootTarget = { mode: 'ROOT_FILE' as const, entry: null, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: m.defaultSpreadsheetId, tab: m.base }) };
+  if (!monthKey) return rootTarget;
+  const registry = readPartitionRegistry(db), existing = registry.find((r) => r.monthKey === monthKey);
   if (existing && existing.mode === 'MONTHLY_FILE') {
-    if (!forceMonthlyFile) {
-      return { mode: 'MONTHLY_FILE' as const, entry: existing, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: existing.spreadsheetId, tab: m.base }) };
-    }
-    try {
-      await db.gateway.listTabs(existing.spreadsheetId);
-      return { mode: 'MONTHLY_FILE' as const, entry: existing, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: existing.spreadsheetId, tab: m.base }) };
-    } catch (err) {
-      if (!isMissingSpreadsheetError(err)) throw err;
-    }
+    if (!verifyRemoteExists) return { mode: 'MONTHLY_FILE' as const, entry: existing, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: existing.spreadsheetId, tab: m.base }) };
+    try { await db.gateway.listTabs(existing.spreadsheetId); return { mode: 'MONTHLY_FILE' as const, entry: existing, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: existing.spreadsheetId, tab: m.base }) }; }
+    catch (err) { if (!isMissingSpreadsheetError(err)) throw err; }
   }
-  if (!forceMonthlyFile && !(existing && existing.mode === 'MONTHLY_FILE')) {
+  if (!createIfMissing && !(existing && existing.mode === 'MONTHLY_FILE')) {
     const legacy = await discoverLegacyTabMonths(db, new Set(registry.map((r) => r.monthKey)));
-    if ((existing && existing.mode === 'LEGACY_TAB') || legacy.has(monthKey)) {
-      return { mode: 'LEGACY_TAB' as const, entry: existing ?? null, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: m.defaultSpreadsheetId, tab: partitionTabName(m.base, monthKey) }) };
-    }
+    if ((existing && existing.mode === 'LEGACY_TAB') || legacy.has(monthKey)) return { mode: 'LEGACY_TAB' as const, entry: existing ?? null, targetFor: (m: MonthlyStoreDesc) => ({ spreadsheetId: m.defaultSpreadsheetId, tab: partitionTabName(m.base, monthKey) }) };
+    return rootTarget;
   }
+  if (!createIfMissing && existing && existing.mode === 'MONTHLY_FILE') return rootTarget;
   return createAndRegisterMonthlyFile(db, monthKey, actorId);
 }
 
@@ -145,7 +140,7 @@ export async function switchPartition(db: Database, monthKey: string, actorId: s
   }
   return runPartitionExclusive(db, async () => {
     await invalidatePartitionStoreCache(db);
-    const target = await ensureMonthlyTarget(db, monthKey, actorId, false);
+    const target = await ensureMonthlyTarget(db, monthKey, actorId, { createIfMissing: Boolean(monthKey), verifyRemoteExists: Boolean(monthKey) });
     const descs = db.monthlyStores();
     const prepared = await Promise.all(descs.map((m) => (m.store as unknown as AnyStore).prepareTarget(target.targetFor(m))));
     descs.forEach((m, idx) => (m.store as unknown as AnyStore).commitPreparedTarget(prepared[idx]!));

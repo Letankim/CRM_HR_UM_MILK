@@ -18,13 +18,19 @@ export interface AuditEntry {
   after?: unknown;
 }
 
-const SENSITIVE_KEYS = new Set(['password_hash', 'secret', 'pin', 'token', 'refresh_token']);
+const SENSITIVE_KEYS = new Set([
+  'password', 'password_hash', 'secret', 'pin', 'initial_pin', 'new_pin', 'current_pin',
+  'token', 'refresh_token', 'access_token', 'gmail_app_password', 'app_password', 'api_key', 'cookie', 'authorization',
+]);
 
-function redact(value: unknown): unknown {
+function redact(value: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(redact);
+  if (depth > 8) return '[DEPTH_TRUNCATED]';
+  if (seen.has(value)) return '[CIRCULAR]';
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => redact(item, seen, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = SENSITIVE_KEYS.has(k) ? '[REDACTED]' : redact(v);
+  for (const [k, v] of Object.entries(value)) out[k] = SENSITIVE_KEYS.has(k.toLowerCase()) ? '[REDACTED]' : redact(v, seen, depth + 1);
   return out;
 }
 

@@ -62,7 +62,10 @@ export function useRealtime(app: AppKind, enabled: boolean, socketToken?: string
 
   useEffect(() => {
     const wsUrl = resolveWsOrigin();
-    if (!enabled || (wsUrl && !socketToken)) return;
+    if (!enabled || (wsUrl && !socketToken)) {
+      if (socket) { socket.disconnect(); socket = null; currentToken = null; }
+      return;
+    }
     const s = getSocket(socketToken);
     const onForceLogout = (payload: { reason?: string }) => {
       message.warning(payload?.reason ?? 'Phiên đăng nhập đã bị thu hồi');

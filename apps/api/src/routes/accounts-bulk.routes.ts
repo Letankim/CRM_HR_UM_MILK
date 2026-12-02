@@ -1,14 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ACCOUNT_STATUS_LABELS, PERMISSIONS, PIN_REGEX, ROLE_LABELS, ROLES, isEmployeeRole, isPermissionForbiddenForRole, normalizePhone } from '@umbm/shared';
+import { isEmployeeRole, isPermissionForbiddenForRole, normalizePhone, PERMISSIONS, ROLES } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { parseExtraPermissions, toPublicUser } from '../auth/auth.service.js';
-import { hashSecret } from '../auth/password.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { nowIso } from '../lib/time.js';
 import { auditContext, requirePermission } from '../plugins/auth-context.js';
-import { queueAccountActivatedEmail, queueAccountLockedEmail, queueAccountRevokedEmail, queueAccountUnlockedEmail, queueAccountUpdatedEmail } from '../services/action-email-dispatcher.js';
+import { queueAccountUpdatedEmail } from '../services/action-email-dispatcher.js';
+import { assertAccountUpdateAllowed, executeAccountBulkAction, unlinkEmployeesForUsers, validateAndHashAccountSecret } from './account-bulk-helper.js';
 import { syncEmployeeFromAccount } from './account-employee-sync.js';
 import { sanitizeExtraPermissions } from './accounts.routes.js';
 import { assertUniquePersonalIdentifiers, findLinkedEmployeeForUser } from './employee-mapper.js';
@@ -95,6 +94,11 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
         (effectiveRole === 'THU_VIEC' || effectiveRole === 'CHINH_THUC' || effectiveRole === 'STORE')
           ? nextTargetEmp.branch_id
           : rawScope;
+      assertAccountUpdateAllowed({
+        request, before, requestedRole: body.role, effectiveBranchScope,
+        beforePermissionsJson: before.permissions_json, nextPermissionsJson,
+      });
+      const passwordHash = await validateAndHashAccountSecret(effectiveRole, body.secret);
 
       const nextEmployeeCode = await syncEmployeeFromAccount(ctx, {
         userId: before.id,
@@ -108,6 +112,12 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
         actorId,
       });
 
+      const isPermOrScopeChanged =
+        before.role !== effectiveRole ||
+        before.branch_scope !== effectiveBranchScope ||
+        JSON.stringify(beforeExtraPerms) !== JSON.stringify(nextExtraPerms);
+      const isSensitiveAuthChange = Boolean(passwordHash) || isPermOrScopeChanged;
+
       const patch: Record<string, unknown> = {
         ...(body.display_name ? { display_name: body.display_name } : {}),
         ...(body.phone_number !== undefined ? { phone } : {}),
@@ -116,19 +126,14 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
         ...(effectiveBranchScope !== before.branch_scope ? { branch_scope: effectiveBranchScope } : {}),
         ...(nextPermissionsJson !== before.permissions_json ? { permissions_json: nextPermissionsJson } : {}),
         ...(body.employee_id !== undefined || nextEmployeeCode !== before.employee_id ? { employee_id: nextEmployeeCode } : {}),
+        ...(passwordHash ? { password_hash: passwordHash, must_change_pin: true } : {}),
+        ...(isSensitiveAuthChange ? { session_version: before.session_version + 1 } : {}),
       };
-      if (body.secret) {
-        if (isEmployeeRole(effectiveRole) && !PIN_REGEX.test(body.secret)) throw Errors.fieldValidation('secret', 'INVALID_FORMAT', 'Mã PIN đăng nhập của nhân viên phải gồm đúng 6 chữ số', '******');
-        patch.password_hash = await hashSecret(body.secret);
-        patch.session_version = before.session_version + 1;
-        patch.must_change_pin = true;
-      }
 
       const updated = await ctx.db.users.update(id, body.version, patch, actorId);
-      const isPermOrScopeChanged =
-        before.role !== updated.role ||
-        before.branch_scope !== updated.branch_scope ||
-        JSON.stringify(beforeExtraPerms) !== JSON.stringify(nextExtraPerms);
+      if (isSensitiveAuthChange) {
+        ctx.realtime()?.forceLogout(updated.id, 'Thông tin phân quyền hoặc bảo mật tài khoản đã thay đổi');
+      }
 
       await ctx.audit.record(auditContext(request), {
         action: isPermOrScopeChanged ? 'account.permissions_update' : 'account.update',
@@ -157,6 +162,7 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
       }
 
       await ctx.db.users.softDelete(id, body.version ?? user.version, request.auth!.user.id);
+      await unlinkEmployeesForUsers(ctx, [user], request.auth!.user.id);
       ctx.realtime()?.forceLogout(user.id, 'Tài khoản đã bị xóa khỏi hệ thống');
       await ctx.audit.record(auditContext(request), { action: 'account.delete', entity: 'USERS', entityId: id, before: { username: user.username, role: user.role } });
       return sendSuccess(request, `Đã xóa tài khoản ${user.display_name} (${user.username})`, { id });
@@ -165,52 +171,7 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post('/api/admin/accounts/bulk-action', { preHandler: requirePermission('account.activate') }, async (request) => {
     const body = zBulkActionBody.parse(request.body);
-    const actorId = request.auth!.user.id;
-    const actorEmail = request.auth?.user.email;
-    const processedIds: string[] = [];
-    const skippedIds: string[] = [];
-
-    const now = nowIso();
-    const patches: Parameters<typeof ctx.db.users.batchUpdate>[0] = [];
-    for (const item of body.items) {
-      const user = ctx.db.users.get(item.id);
-      if (!user) { skippedIds.push(item.id); continue; }
-      if (body.action === 'ACTIVATE' && user.status !== 'ACTIVE') {
-        patches.push({ id: user.id, expectedVersion: user.version, patch: { status: 'ACTIVE', activated_by: actorId, activated_at: now, failed_login_count: 0, locked_until: '', revoked_at: '' } });
-        processedIds.push(user.id);
-      } else if (body.action === 'LOCK' && user.id !== actorId && user.username !== 'admin' && user.status === 'ACTIVE') {
-        patches.push({ id: user.id, expectedVersion: user.version, patch: { status: 'LOCKED', session_version: user.session_version + 1 } });
-        processedIds.push(user.id);
-      } else if (body.action === 'UNLOCK') {
-        patches.push({ id: user.id, expectedVersion: user.version, patch: { status: user.status === 'LOCKED' ? 'ACTIVE' : user.status, failed_login_count: 0, locked_until: '' } });
-        processedIds.push(user.id);
-      } else if (body.action === 'REVOKE' && user.id !== actorId && user.status !== 'REVOKED') {
-        patches.push({ id: user.id, expectedVersion: user.version, patch: { status: 'REVOKED', revoked_at: now, revoked_by: actorId, revoke_reason: (body.reason ?? '').trim(), session_version: user.session_version + 1 } });
-        processedIds.push(user.id);
-      } else if (body.action === 'DELETE' && user.id !== actorId && user.username !== 'admin') {
-        patches.push({ id: user.id, expectedVersion: user.version, patch: { is_deleted: true } });
-        processedIds.push(user.id);
-      } else {
-        skippedIds.push(user.id);
-      }
-    }
-    const updatedUsers = patches.length > 0 ? await ctx.db.users.batchUpdate(patches, actorId) : [];
-    for (const updated of updatedUsers) {
-      if (body.action === 'ACTIVATE') queueAccountActivatedEmail(ctx, updated, actorEmail);
-      else if (body.action === 'LOCK') { ctx.realtime()?.forceLogout(updated.id, body.reason ?? 'Khóa tạm thời tài khoản hàng loạt'); queueAccountLockedEmail(ctx, updated, body.reason, actorEmail); }
-      else if (body.action === 'UNLOCK') queueAccountUnlockedEmail(ctx, updated, actorEmail);
-      else if (body.action === 'REVOKE') { ctx.realtime()?.forceLogout(updated.id, body.reason ?? 'Thu hồi quyền hàng loạt'); queueAccountRevokedEmail(ctx, updated, body.reason, actorEmail); }
-      else if (body.action === 'DELETE') ctx.realtime()?.forceLogout(updated.id, 'Xóa tài khoản hàng loạt');
-    }
-
-    await ctx.audit.record(auditContext(request), {
-      action: `account.bulk.${body.action.toLowerCase()}`, entity: 'USERS', entityId: `bulk_${processedIds.length}`,
-      after: { action: body.action, processedIds, skippedIds, reason: body.reason ?? '' },
-    });
-
-    const labels = { ACTIVATE: 'kích hoạt', LOCK: 'khóa tạm thời', UNLOCK: 'mở khóa đăng nhập', REVOKE: 'thu hồi quyền truy cập', DELETE: 'xóa' } as const;
-    return sendSuccess(request, `Đã ${labels[body.action]} thành công ${processedIds.length}/${body.items.length} tài khoản đã chọn`, {
-      action: body.action, processedCount: processedIds.length, skippedCount: skippedIds.length, processedIds, skippedIds,
-    });
+    const res = await executeAccountBulkAction(ctx, request, body);
+    return sendSuccess(request, res.message, res.data);
   });
 }

@@ -95,7 +95,7 @@ export function BranchFormModal({
         ? api.put(`/admin/branches/${editing.id}`, { ...values, version: editing.version })
         : api.post('/admin/branches', values),
     onSuccess: (_res, values) => {
-      saveDeviceGpsAnchor(Number(values.lat), Number(values.lng), 15, true);
+      saveDeviceGpsAnchor(Number(values.lat), Number(values.lng), 15);
       message.success(editing ? 'Đã cập nhật cấu hình chi nhánh & tọa độ GPS' : 'Đã thêm chi nhánh mới');
       ['branches', 'my-attendance', 'schedules', 'nv-schedules'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
       onClose();

@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
-import { Errors } from '../lib/errors.js';
+import { AppError, Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
 import { collectDevDomainAndRuntimeTelemetry } from '../services/dev-domain-telemetry.js';
@@ -20,13 +20,17 @@ const zDevActionBody = z.object({
 
 function isValidDevKey(provided: string, expected: string): boolean {
   const clean = provided.trim();
-  if (!clean || !expected) return false;
+  const exp = expected.trim();
+  if (!clean || !exp) return false;
   const hashA = createHash('sha256').update(clean, 'utf8').digest();
-  const hashB = createHash('sha256').update(expected, 'utf8').digest();
+  const hashB = createHash('sha256').update(exp, 'utf8').digest();
   return timingSafeEqual(hashA, hashB);
 }
 
 function assertDevMonitorHeader(request: FastifyRequest, expectedKey: string): void {
+  if (!expectedKey.trim()) {
+    throw new AppError(503, 'FORBIDDEN', 'Chức năng Giám sát Kỹ thuật chưa được cấu hình DEV_MONITOR_KEY');
+  }
   const headerVal = String(request.headers['x-dev-monitor-key'] ?? '');
   if (!isValidDevKey(headerVal, expectedKey)) {
     throw Errors.unauthorized('Mã truy cập không chính xác hoặc đã hết hiệu lực');
@@ -34,7 +38,10 @@ function assertDevMonitorHeader(request: FastifyRequest, expectedKey: string): v
 }
 
 export async function devMonitorRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.post('/api/dev/verify-key', async (request) => {
+  app.post('/api/dev/verify-key', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request) => {
+    if (!ctx.env.DEV_MONITOR_KEY.trim()) {
+      throw new AppError(503, 'FORBIDDEN', 'Chức năng Giám sát Kỹ thuật chưa được cấu hình DEV_MONITOR_KEY');
+    }
     const headerKey = String(request.headers['x-dev-monitor-key'] ?? '').trim();
     const parsed = headerKey ? { key: headerKey } : zVerifyKeyBody.parse(request.body ?? {});
     if (!isValidDevKey(parsed.key, ctx.env.DEV_MONITOR_KEY)) {

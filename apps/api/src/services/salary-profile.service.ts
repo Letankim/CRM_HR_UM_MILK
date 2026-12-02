@@ -11,7 +11,7 @@ import {
 } from '@umbm/shared';
 import type { Database } from '../data/database.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { dayjs, nowIso, todayLocal } from '../lib/time.js';
 import { getOperationSettings } from './operations-settings.service.js';
 
 /**
@@ -19,7 +19,7 @@ import { getOperationSettings } from './operations-settings.service.js';
  * Mỗi nhân sự có chuỗi mức lương nối tiếp nhau theo ngày hiệu lực; không ghi đè lịch sử.
  */
 
-export const today = () => dayjs().format('YYYY-MM-DD');
+export const today = () => todayLocal();
 const normDate = (v?: string) => (v ?? '').trim().slice(0, 10);
 
 export function findEmployeeByIdOrCode(db: Database, idOrCode: string): Employee | undefined {

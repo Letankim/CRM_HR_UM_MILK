@@ -117,7 +117,7 @@ export async function accountActionRoutes(app: FastifyInstance, ctx: AppContext)
       throw Errors.badRequest('Không thể tự khóa tài khoản của chính mình hoặc tài khoản Quản trị gốc');
     }
     const actorId = request.auth!.user.id;
-    const updated = await ctx.db.users.update(user.id, body.version, { status: 'LOCKED', session_version: user.session_version + 1 }, actorId);
+    const updated = await ctx.db.users.update(user.id, body.version, { status: 'LOCKED', locked_until: '', session_version: user.session_version + 1 }, actorId);
     ctx.realtime()?.forceLogout(user.id, body.reason ?? 'Tài khoản đã bị khóa tạm thời bởi Quản trị viên');
     await ctx.audit.record(auditContext(request), {
       action: 'account.lock', entity: 'USERS', entityId: user.id,
@@ -146,6 +146,7 @@ export async function accountActionRoutes(app: FastifyInstance, ctx: AppContext)
     const body = zVersionBody.parse(request.body);
     const user = ctx.db.users.get(request.params.id);
     if (!user) throw Errors.notFound('Tài khoản', request.params.id);
+    if (user.username === 'admin') throw Errors.forbidden('Không thể thu hồi tài khoản quản trị hệ thống gốc');
     if (user.id === request.auth!.user.id) throw Errors.badRequest('Không thể tự thu hồi tài khoản của chính mình');
 
     const actorId = request.auth!.user.id;

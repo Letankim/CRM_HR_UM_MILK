@@ -31,20 +31,37 @@ import { recruitmentTestRoutes } from './routes/recruitment-test.routes.js';
 import { systemCommsRoutes } from './routes/system-comms.routes.js';
 import { notificationRoutes } from './routes/notifications.routes.js';
 import { ticketRoutes } from './routes/tickets.routes.js';
-import { registerSmtpRelayOrigin } from './services/smtp-sender.js';
+import { configureSmtpRelay } from './services/smtp-sender.js';
 
-export function resolveRateLimitKey(req: { ip: string; headers: Record<string, unknown>; cookies?: Record<string, string | undefined> }): string {
-  const auth = req.headers.authorization;
-  const bearer = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const token = bearer || req.cookies?.umbm_at || '';
-  return token ? `usr_${createHash('sha256').update(token).digest('hex').slice(0, 16)}` : `ip_${req.ip}`;
+export function buildAllowedCorsOrigins(env: AppContext['env']): Set<string> {
+  const list = [env.API_PUBLIC_ORIGIN, ...env.CORS_ALLOWED_ORIGINS.split(',')].map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean);
+  return new Set(list);
+}
+
+export function isOriginAllowed(origin: string | undefined, allowed: Set<string>, allowLocalhost: boolean): boolean {
+  if (!origin) return false;
+  const clean = origin.trim().replace(/\/+$/, '');
+  if (allowed.has(clean)) return true;
+  if (allowLocalhost && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
+  return false;
+}
+
+export function resolveRateLimitKey(req: { ip: string; auth?: { user?: { id?: string } } | null }): string {
+  const uid = req.auth?.user?.id;
+  return uid ? `usr_${createHash('sha256').update(uid).digest('hex').slice(0, 16)}` : `ip_${req.ip}`;
 }
 
 export async function buildApp(ctx: AppContext, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
-  registerSmtpRelayOrigin(ctx.env.API_PUBLIC_ORIGIN);
+  configureSmtpRelay({
+    origin: ctx.env.SMTP_RELAY_ORIGIN,
+    publicOrigin: ctx.env.API_PUBLIC_ORIGIN,
+    secret: ctx.env.SMTP_RELAY_SECRET || ctx.env.INTERNAL_API_TOKEN,
+  });
+  const allowedOrigins = buildAllowedCorsOrigins(ctx.env);
   const isDev = ctx.env.NODE_ENV === 'development';
+  const allowLocalhost = ctx.env.NODE_ENV !== 'production';
   const app = Fastify({
-    trustProxy: true,
+    trustProxy: (_addr: string, hop: number) => hop < 1,
     bodyLimit: 25 * 1024 * 1024,
     routerOptions: { maxParamLength: 500 },
     genReqId: () => `req_${randomBytes(8).toString('hex')}`,
@@ -58,18 +75,11 @@ export async function buildApp(ctx: AppContext, opts: { logger?: boolean } = {})
           },
   });
 
-  // Hỗ trợ CORS cho mô hình triển khai Frontend trên Vercel + Backend trên Render
+  // Hỗ trợ CORS an toàn theo allowlist cấu hình cho mô hình Frontend Vercel + Backend Render
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
-    const referer = request.headers.referer;
-    const xfh = request.headers['x-forwarded-host'];
-    const clientOrigin = request.headers['x-umbm-origin'];
-    if (origin) registerSmtpRelayOrigin(origin);
-    if (referer) registerSmtpRelayOrigin(referer);
-    if (typeof clientOrigin === 'string' && clientOrigin) registerSmtpRelayOrigin(clientOrigin);
-    if (typeof xfh === 'string' && xfh) registerSmtpRelayOrigin(`https://${xfh.split(',')[0]!.trim()}`);
-    if (origin && (origin === ctx.env.API_PUBLIC_ORIGIN || origin.endsWith('.vercel.app') || isDev)) {
-      reply.header('Access-Control-Allow-Origin', origin);
+    if (isOriginAllowed(origin, allowedOrigins, allowLocalhost)) {
+      reply.header('Access-Control-Allow-Origin', origin!);
       reply.header('Access-Control-Allow-Credentials', 'true');
       reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-umbm-client, x-umbm-origin, x-internal-token, x-dev-monitor-key');
@@ -84,10 +94,9 @@ export async function buildApp(ctx: AppContext, opts: { logger?: boolean } = {})
   });
 
   await app.register(cookie);
+  registerAuthContext(app, ctx.tokens, ctx.auth);
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute', keyGenerator: (req) => resolveRateLimitKey(req) });
-
-  registerAuthContext(app, ctx.tokens, ctx.auth);
 
   app.addHook('preHandler', async (request) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;

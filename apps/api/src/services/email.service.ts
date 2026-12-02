@@ -37,14 +37,23 @@ export class EmailService {
   private buildRecord(input: SendEmailInput, initialStatus: SentEmailRecord['status']): SentEmailRecord {
     const subject = input.subject ?? `${SYSTEM_CONFIG.emailSubjectPrefix} ${EMAIL_TEMPLATE_LABELS[input.template]} (${input.referenceCode})`, now = nowIso();
     const enriched: SendEmailInput = { ...input, subject };
+    const serializedMeta = serializeSafeEmailMeta(enriched);
     return {
       id: `mail_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, to: input.to.trim().toLowerCase(),
       recipientName: input.recipientName || 'Nhân sự Ụm Bò Milk', referenceCode: input.referenceCode,
       template: input.template, templateLabel: EMAIL_TEMPLATE_LABELS[input.template] ?? input.template,
       subject, queuedAt: now, sentAt: initialStatus === 'QUEUED' ? '' : now,
       attempts: initialStatus === 'QUEUED' ? 0 : 1, status: initialStatus,
-      html: renderEnterpriseEmailHtml(enriched), serializedMeta: serializeSafeEmailMeta(enriched),
+      html: renderEnterpriseEmailHtml(enriched), serializedMeta,
     };
+  }
+
+  private safeHtmlOf(record: SentEmailRecord): string {
+    if (!record.serializedMeta) return record.html;
+    try {
+      const meta = JSON.parse(record.serializedMeta) as { metadata?: { label: string; value: string }[]; summary?: string; actionLabel?: string; actionUrl?: string; recipientName?: string; subject?: string };
+      return renderEnterpriseEmailHtml({ to: record.to, template: record.template, recipientName: meta.recipientName || record.recipientName, referenceCode: record.referenceCode, subject: meta.subject || record.subject, summary: meta.summary || '', metadata: meta.metadata ?? [], actionLabel: meta.actionLabel, actionUrl: meta.actionUrl });
+    } catch { return record.html; }
   }
 
   hydrateFromDatabase(): void {
@@ -56,8 +65,7 @@ export class EmailService {
       const cleanTo = (log.recipient_user_id || '').trim().toLowerCase();
       if (!cleanTo.includes('@') || isSyntheticDemoEmail(cleanTo)) continue;
       const status: SentEmailRecord['status'] = log.status === 'PENDING' ? 'QUEUED' : log.status === 'FAILED' ? 'FAILED' : 'SENT';
-      const input = reconstructEmailInputFromLog(this.db, log, cleanTo);
-      const rec = this.buildRecord(input, status);
+      const rec = this.buildRecord(reconstructEmailInputFromLog(this.db, log, cleanTo), status);
       rec.id = `mail_${log.id}`; rec.deliveryLogId = log.id; rec.queuedAt = log.sent_at || log.created_at;
       rec.sentAt = log.delivered_at || log.sent_at || ''; rec.attempts = log.attempts || (status === 'QUEUED' ? 0 : 1); rec.error = log.last_error || undefined;
       this.history.push(rec);
@@ -127,8 +135,7 @@ export class EmailService {
     const record = this.buildRecord({ ...input, to: cleanTo }, 'QUEUED');
     this.batchItems.set(record.id, [{ ...input, to: cleanTo }]);
     this.dedupeMap.set(key, { exp: now + DEDUPE_TTL_MS, record });
-    this.history.unshift(record);
-    if (this.history.length > 200) this.history.pop();
+    this.history.unshift(record); if (this.history.length > 200) { const dropped = this.history.pop(); if (dropped) this.batchItems.delete(dropped.id); }
     this.scheduleNextBatch(1200, true);
     return record;
   }
@@ -143,20 +150,17 @@ export class EmailService {
   private async deliverSingle(record: SentEmailRecord): Promise<void> {
     record.attempts += 1; record.sentAt = nowIso();
     if (!this.senderOption || isSyntheticDemoEmail(record.to)) {
-      record.status = 'QUEUED_MEMORY'; record.error = undefined;
+      record.status = 'QUEUED_MEMORY'; record.error = undefined; this.batchItems.delete(record.id);
+      if (this.senderOption) record.html = this.safeHtmlOf(record);
       await this.syncToDeliveryLog(record); return;
     }
-    try {
-      await this.senderOption({ to: record.to, subject: record.subject, html: record.html });
-      record.status = 'SENT'; record.error = undefined;
-    } catch (err) {
+    try { await this.senderOption({ to: record.to, subject: record.subject, html: record.html }); record.status = 'SENT'; record.error = undefined; }
+    catch (err) {
       const msg = (err as Error).message || 'Lỗi kết nối SMTP';
-      if (msg.includes('insufficient authentication scopes') || msg.includes('Insufficient Permission')) {
-        record.status = 'QUEUED_MEMORY'; record.error = undefined;
-      } else {
-        record.status = record.attempts < MAX_ATTEMPTS ? 'QUEUED' : 'FAILED'; record.error = msg;
-      }
+      record.status = record.attempts < MAX_ATTEMPTS ? 'QUEUED' : 'FAILED'; record.error = msg;
+      if (record.status === 'FAILED' && this.db?.isReady()) await this.db.deadLetters.insert({ tab: 'DELIVERY_LOGS', spreadsheet: 'COMMS', operation: 'EMAIL_SEND', payload_json: record.serializedMeta || '{}', error: msg, attempts: record.attempts, resolved_at: '' }, 'email-queue').catch(() => undefined);
     }
+    if (record.status !== 'QUEUED') { this.batchItems.delete(record.id); record.html = this.safeHtmlOf(record); }
     await this.syncToDeliveryLog(record);
   }
 
@@ -197,6 +201,7 @@ export class EmailService {
   }
 
   recent(limit = 50): SentEmailRecord[] { this.hydrateFromDatabase(); return this.history.slice(0, limit); }
+  recentSafe(limit = 50): SentEmailRecord[] { this.hydrateFromDatabase(); return this.history.slice(0, limit).map((r) => ({ ...r, html: this.safeHtmlOf(r) })); }
 
   queueStats() {
     this.hydrateFromDatabase();

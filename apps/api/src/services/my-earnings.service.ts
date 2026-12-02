@@ -7,7 +7,7 @@ import {
   type Employee,
 } from '@umbm/shared';
 import type { AppContext } from '../context.js';
-import { dayjs } from '../lib/time.js';
+import { APP_TZ, dayjs } from '../lib/time.js';
 import { formatLateFineTierLabel } from '../routes/attendance-helpers.js';
 import {
   classifyShiftLog,
@@ -45,7 +45,7 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
   let swapInCompletedCount = 0, incompleteShiftsCount = 0, upcomingShiftsCount = 0, absentShiftsCount = 0;
   let leaveOffCount = 0, swappedOutCount = 0, lateShiftsCount = 0, lateMinutesTotal = 0, missingProfileShiftsCount = 0;
   let probationBasePayVnd = 0, officialBasePayVnd = 0, otPayVnd = 0, mealAllowanceVnd = 0, swapAllowanceVnd = 0;
-  let projectedShiftSubtotalVnd = 0, totalProjectedHours = 0;
+  let projectedShiftSubtotalVnd = 0, totalProjectedHours = 0, totalLateFineVnd = 0;
 
   const shiftRows = allLogs.map((log, idx) => {
     const category = classifyShiftLog(log.status);
@@ -55,7 +55,7 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
     const stage = official ? 'OFFICIAL' : 'PROBATION';
     const stageLabel = EMPLOYEE_STAGE_LABELS[stage];
     const profile = isWorkCandidate ? resolveProfileAt(profiles, log.date) : undefined;
-    const weekdayLabel = WEEKDAY_LABELS[dayjs(log.date).day()] ?? '';
+    const weekdayLabel = WEEKDAY_LABELS[dayjs.tz(log.date, 'YYYY-MM-DD', APP_TZ).day()] ?? '';
 
     if (category === 'ABSENT') absentShiftsCount += 1;
     if (category === 'LEAVE_OFF') leaveOffCount += 1;
@@ -126,7 +126,7 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
       if (log.isSwapIn) swapInCompletedCount += 1;
     }
 
-    const fine = computeLateFine(log.lateMinutes, rowBasePay);
+    const fine = computeLateFine(log.lateMinutes, rowBasePay); totalLateFineVnd += fine.fineVnd;
     const lateFineLabel = formatLateFineTierLabel(log.lateMinutes, fine.tier, fine.fineVnd);
 
     return {
@@ -145,7 +145,7 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
     };
   });
 
-  const daysInRange = dayjs(toDate).diff(dayjs(fromDate), 'day') + 1;
+  const daysInRange = dayjs.tz(toDate, 'YYYY-MM-DD', APP_TZ).diff(dayjs.tz(fromDate, 'YYYY-MM-DD', APP_TZ), 'day') + 1;
   const matchedFullPeriod = ctx.db.payPeriods.find((p) => p.from_date === fromDate && p.to_date === toDate);
   const isFullMonthRange = daysInRange >= 25 || Boolean(matchedFullPeriod);
   const fixedMonthlyBase = activeProfile ? activeProfile.transport_allowance_vnd + activeProfile.responsibility_allowance_vnd + activeProfile.other_allowance_vnd : 0;
@@ -162,9 +162,9 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
   const basePayVnd = probationBasePayVnd + officialBasePayVnd;
   const shiftSubtotalVnd = basePayVnd + otPayVnd + mealAllowanceVnd + swapAllowanceVnd;
   const earnedGrossVnd = shiftSubtotalVnd + fixedAllowanceAppliedVnd + bonusAndAddItemsVnd;
-  const earnedNetVnd = Math.max(0, earnedGrossVnd - deductionItemsVnd);
+  const earnedNetVnd = Math.max(0, earnedGrossVnd - deductionItemsVnd - totalLateFineVnd);
   const projectedGrossVnd = projectedShiftSubtotalVnd + fixedAllowanceProjectedVnd + bonusAndAddItemsVnd;
-  const projectedNetVnd = Math.max(0, projectedGrossVnd - deductionItemsVnd);
+  const projectedNetVnd = Math.max(0, projectedGrossVnd - deductionItemsVnd - totalLateFineVnd);
   const officialNow = isOfficialAt(emp, todayStr);
 
   return {

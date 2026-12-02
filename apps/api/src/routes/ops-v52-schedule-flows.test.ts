@@ -140,7 +140,7 @@ describe('Ops V5.2 — Chốt lịch tuần & tự động sắp ca theo ca mặ
     const nv2 = { ...web, cookie: (await t.login('0901000002', DEMO_PIN, 'employee')).cookie };
     const nv1 = { ...web, cookie: (await t.login('0901000001', DEMO_PIN, 'employee')).cookie };
     const nvRec = { ...web, cookie: (await t.login('0914111222', DEMO_PIN, 'employee')).cookie };
-    await t.app.inject({ method: 'PUT', url: '/api/auth/password', headers: nvRec, payload: { current_secret: DEMO_PIN, new_secret: '654329', confirm_secret: '654329' } });
+    const nvRecPwd = await t.app.inject({ method: 'PUT', url: '/api/auth/password', headers: nvRec, payload: { current_secret: DEMO_PIN, new_secret: '654329', confirm_secret: '654329' } }); nvRec.cookie = (nvRecPwd.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') || nvRec.cookie;
     expect((await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nv1, payload: { kind: 'GIVE', requester_id: giver.id, peer_id: receiverId, from_assignment_id: shift.id, reason: 'Giả mạo' } })).statusCode).toBe(403);
     expect((await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nv2, payload: { kind: 'GIVE', requester_id: giver.id, peer_id: prob.id, from_assignment_id: shift.id, reason: 'Nhường cho thử việc' } })).statusCode).toBe(400);
     const give = await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nv2, payload: { kind: 'GIVE', requester_id: giver.id, peer_id: receiverId, from_assignment_id: shift.id, reason: 'Có việc gấp' } });
@@ -161,7 +161,7 @@ describe('Ops V5.2 — Chốt lịch tuần & tự động sắp ca theo ca mặ
     const offBId = createB.json().data.id as string, userB = t.db.users.find((u) => u.phone === '0914222333')!;
     await t.app.inject({ method: 'POST', url: '/api/admin/accounts/bulk-action', headers: admin, payload: { action: 'ACTIVATE', items: [{ id: userB.id, version: userB.version }] } });
     const nvB = { ...web, cookie: (await t.login('0914222333', '654321', 'employee')).cookie };
-    await t.app.inject({ method: 'PUT', url: '/api/auth/password', headers: nvB, payload: { current_secret: '654321', new_secret: '654322', confirm_secret: '654322' } });
+    const nvBPwd = await t.app.inject({ method: 'PUT', url: '/api/auth/password', headers: nvB, payload: { current_secret: '654321', new_secret: '654322', confirm_secret: '654322' } }); nvB.cookie = (nvBPwd.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') || nvB.cookie;
     const nvA = { ...web, cookie: (await t.login('0901000002', DEMO_PIN, 'employee')).cookie }, dSwap = day(45);
     const sA = (await t.app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hr, payload: { employee_id: offA.id, work_date: dSwap, shift_code: 'CA_SANG', status: 'PUBLISHED' } })).json().data;
     const sB = (await t.app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hr, payload: { employee_id: offBId, work_date: dSwap, shift_code: 'CA_CHIEU', status: 'PUBLISHED' } })).json().data;
@@ -223,7 +223,7 @@ describe('Ops V5.2 — Chốt lịch tuần & tự động sắp ca theo ca mặ
     const sh = (await t.app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hr, payload: { employee_id: emp.id, work_date: workDate, shift_code: 'CA_SANG', status: 'PUBLISHED' } })).json().data;
     const bigImg = `data:image/jpeg;base64,${Buffer.alloc(128, 7).toString('base64')}`;
     const adjIn = (await t.app.inject({ method: 'POST', url: '/api/admin/attendance/adjustments', headers: nv2, payload: { employee_id: emp.id, assignment_id: sh.id, work_date: workDate, shift_code: 'CA_SANG', punch_type: 'CHECK_IN', reason: 'Lỗi mạng khi vào ca', evidence_photo_base64: bigImg } })).json().data;
-    expect((await t.app.inject({ method: 'GET', url: adjIn.evidencePhotoUrl })).statusCode).toBe(200);
+    expect((await t.app.inject({ method: 'GET', url: adjIn.evidencePhotoUrl })).statusCode).toBe(401); expect((await t.app.inject({ method: 'GET', url: adjIn.evidencePhotoUrl, headers: nv2 })).statusCode).toBe(200);
 
     const myPending = (await t.app.inject({ method: 'GET', url: '/api/my-attendance', headers: nv2 })).json().data.shifts.find((s: { id: string }) => s.id === sh.id);
     expect(myPending.pendingAdjustmentCode).toBe(adjIn.adjustment_code);

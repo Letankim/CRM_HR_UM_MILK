@@ -31,15 +31,24 @@ const rooms = {
 export class Realtime {
   readonly io: Server;
 
-  constructor(app: FastifyInstance, tokens: TokenService, private readonly auth: AuthService, corsOrigin: string) {
+  constructor(
+    app: FastifyInstance,
+    tokens: TokenService,
+    private readonly auth: AuthService,
+    corsOrigin: string,
+    extraOrigins: readonly string[] = [],
+    allowLocalhost = process.env.NODE_ENV !== 'production',
+  ) {
+    const allowed = new Set([corsOrigin, ...extraOrigins].map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean));
     this.io = new Server(app.server, {
       path: '/socket.io',
       cors: {
         origin: (origin, callback) => {
-          if (!origin || origin === corsOrigin || origin.endsWith('.vercel.app') || origin.startsWith('http://localhost:')) {
+          const clean = origin?.trim().replace(/\/+$/, '');
+          if (!clean || allowed.has(clean) || (allowLocalhost && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean))) {
             callback(null, true);
           } else {
-            callback(null, corsOrigin);
+            callback(new Error('CORS_ORIGIN_DENIED'), false);
           }
         },
         credentials: true,
@@ -56,7 +65,9 @@ export class Realtime {
         if (!token) return next(new Error('UNAUTHORIZED'));
         const claims = await tokens.verifyAccess(token);
         const user = auth.resolveSession(claims);
+        if (auth.resolvePinState(user).required) return next(new Error('PIN_CHANGE_REQUIRED'));
         socket.data.userId = user.id;
+        socket.data.sv = user.session_version;
         socket.data.role = user.role;
         socket.data.branchScope = auth.resolveEffectiveBranchScope(user);
         next();
@@ -83,12 +94,22 @@ export class Realtime {
     this.io.in(room).disconnectSockets(true);
   }
 
+  private isActiveSocket(s: Socket): ReturnType<AuthService['getUserById']> | null {
+    const uid = String(s.data.userId || '');
+    const live = uid ? this.auth.getUserById(uid) : undefined;
+    if (!live || live.status !== 'ACTIVE' || live.session_version !== s.data.sv) { s.disconnect(true); return null; }
+    return live;
+  }
+
   toUser(userId: string, event: string, payload: unknown): void {
-    this.io.to(rooms.user(userId)).emit(event, payload);
+    for (const s of this.io.sockets.sockets.values()) if (s.data.userId === userId && this.isActiveSocket(s)) s.emit(event, payload);
   }
 
   toRole(role: string, event: string, payload: unknown): void {
-    this.io.to(rooms.role(role)).emit(event, payload);
+    for (const s of this.io.sockets.sockets.values()) {
+      const live = this.isActiveSocket(s);
+      if (live && live.role === role) s.emit(event, payload);
+    }
   }
 
   /** Gửi tới người phụ trách chi nhánh và người có phạm vi ALL. */
@@ -104,14 +125,12 @@ export class Realtime {
     for (const s of this.io.sockets.sockets.values()) {
       const uid = String(s.data.userId || '');
       if (opts.excludeUserId && uid === opts.excludeUserId) continue;
-      if (userSet.has(uid)) {
-        s.emit(event, payload);
-        continue;
-      }
-      const liveUser = uid ? this.auth.getUserById(uid) : undefined;
-      const role = String(liveUser?.role ?? s.data.role ?? '');
+      const liveUser = this.isActiveSocket(s);
+      if (!liveUser) continue;
+      if (userSet.has(uid)) { s.emit(event, payload); continue; }
+      const role = String(liveUser.role);
       if (!roleSet.has(role)) continue;
-      const scope = liveUser ? this.auth.resolveEffectiveBranchScope(liveUser) : (s.data.branchScope as 'ALL' | string[] | undefined);
+      const scope = this.auth.resolveEffectiveBranchScope(liveUser);
       if (role === 'STORE' || role === 'THU_VIEC' || role === 'CHINH_THUC') {
         if (targetBranch && Array.isArray(scope) && scope.includes(targetBranch)) s.emit(event, payload);
         continue;

@@ -26,6 +26,7 @@ export class WriteQueue {
         const left = (this.pending.get(key) ?? 1) - 1;
         if (left <= 0) this.pending.delete(key);
         else this.pending.set(key, left);
+        if (this.chains.get(key) === run) this.chains.delete(key);
       });
     this.chains.set(key, run);
     return run;
@@ -43,6 +44,10 @@ export class WriteQueue {
 
   /** Chờ toàn bộ hàng đợi chạy xong (dùng khi tắt server). */
   async drain(): Promise<void> {
-    await Promise.allSettled([...this.chains.values()]);
+    while (this.chains.size > 0 || this.pending.size > 0) {
+      const snapshot = [...this.chains.values()];
+      if (snapshot.length === 0) break;
+      await Promise.allSettled(snapshot);
+    }
   }
 }

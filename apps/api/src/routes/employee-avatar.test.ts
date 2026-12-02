@@ -68,9 +68,13 @@ describe('Avatar Hồ sơ Nhân sự & Đồng bộ Google Drive (Section 4.1)',
     });
     const fileId = uploadRes.json().data.fileId;
 
+    const unauthRes = await app.inject({ method: 'GET', url: `/api/employees/avatars/${fileId}` });
+    expect(unauthRes.statusCode).toBe(401);
+
     const getRes = await app.inject({
       method: 'GET',
       url: `/api/employees/avatars/${fileId}`,
+      headers: hrHeaders,
     });
 
     expect(getRes.statusCode).toBe(200);

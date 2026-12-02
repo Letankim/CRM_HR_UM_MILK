@@ -17,6 +17,7 @@ import {
 import { emitScheduleRealtime } from './account-employee-sync.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
 import { ensurePersonalProfile } from './my-attendance.routes.js';
+import { insertPartitionAwareRecord } from '../services/partition-write-router.js';
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
@@ -72,7 +73,9 @@ export async function completeEmergencyLeaveSideEffects(
 ): Promise<void> {
   if (emp.stage === 'PROBATION') {
     const freshEmp = ctx.db.employees.get(emp.id) ?? emp;
-    await ctx.db.employees.update(freshEmp.id, freshEmp.version, { emergency_leave_grant_count: 0 }, actorId);
+    if (Number(freshEmp.emergency_leave_grant_count ?? 0) > 0) {
+      await ctx.db.employees.update(freshEmp.id, freshEmp.version, { emergency_leave_grant_count: 0 }, actorId);
+    }
   }
   await ctx.db.notifications.insert({
     recipient_user_id: '',
@@ -89,6 +92,49 @@ export async function completeEmergencyLeaveSideEffects(
   }, actorId);
 }
 
+export async function executeEmergencyLeaveSaga(
+  ctx: AppContext,
+  params: {
+    emp: Employee;
+    payload: Parameters<typeof insertPartitionAwareRecord<LeaveRequest>>[2];
+    workDate: string;
+    actorId: string;
+  },
+): Promise<LeaveRequest> {
+  const { emp, payload, workDate, actorId } = params;
+  return ctx.reconciliation.executeSaga({
+    sagaKey: `dot-xuat-${emp.id}-${workDate}-${Date.now()}`,
+    operation: 'EMERGENCY_LEAVE_DOT_XUAT',
+    actorId,
+    initialContext: { prevGrant: Number(emp.emergency_leave_grant_count ?? 0), created: null as LeaveRequest | null },
+    steps: [
+      {
+        name: 'CONSUME_EMERGENCY_GRANT',
+        run: async (s) => {
+          const fresh = ctx.db.employees.get(emp.id) ?? emp;
+          assertEmergencyLeaveAllowed(fresh);
+          s.prevGrant = Number(fresh.emergency_leave_grant_count ?? 0);
+          if (fresh.stage === 'PROBATION') await ctx.db.employees.update(fresh.id, fresh.version, { emergency_leave_grant_count: 0 }, actorId);
+        },
+        compensate: async (s) => {
+          const cur = ctx.db.employees.get(emp.id);
+          if (cur && emp.stage === 'PROBATION' && Number(cur.emergency_leave_grant_count ?? 0) === 0 && s.prevGrant > 0) {
+            await ctx.db.employees.update(cur.id, cur.version, { emergency_leave_grant_count: s.prevGrant }, actorId);
+          }
+        },
+      },
+      {
+        name: 'INSERT_EMERGENCY_LEAVE',
+        run: async (s) => {
+          s.created = await insertPartitionAwareRecord<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', payload, workDate, actorId);
+          await completeEmergencyLeaveSideEffects(ctx, emp, s.created, actorId);
+        },
+      },
+    ],
+    resultSelector: (s) => s.created!,
+  });
+}
+
 export function registerLeaveRequestGateRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/me/weekly-off-gate', { preHandler: requireAuth() }, async (request) => {
     const user = request.auth!.user;
@@ -98,11 +144,18 @@ export function registerLeaveRequestGateRoutes(app: FastifyInstance, ctx: AppCon
   });
 
   app.post('/api/me/weekly-off-batch', { preHandler: requireAuth() }, async (request) => {
-    const user = request.auth!.user, body = zWeeklyOffBatchBody.parse(request.body ?? {});
+    const user = request.auth!.user, perms = request.auth!.permissions, body = zWeeklyOffBatchBody.parse(request.body ?? {});
+    const myEmp = findLinkedEmployeeForUser(user, ctx);
     const emp = body.employee_id
       ? (ctx.db.employees.get(body.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === body.employee_id))
-      : (findLinkedEmployeeForUser(user, ctx) ?? (await ensurePersonalProfile(ctx, user)));
+      : (myEmp ?? (await ensurePersonalProfile(ctx, user)));
     if (!emp) throw Errors.notFound('Không tìm thấy hồ sơ nhân sự');
+    if (body.employee_id && emp.id !== myEmp?.id) {
+      if (!perms.has('leave.approve') && !perms.has('schedule.publish') && !perms.has('employee.manage')) {
+        throw Errors.forbidden('Bạn chỉ được phép đăng ký ngày OFF cho chính mình');
+      }
+      assertBranchAccess(request, emp.branch_id);
+    }
     const rawDates = body.leave_dates ?? body.off_dates ?? [];
     const result = await submitWeeklyOffBatch(ctx, {
       emp,

@@ -2,18 +2,12 @@ import pg from 'pg';
 import type { CreatedMonthlySpreadsheet, CreateMonthlySpreadsheetParams, SheetsGateway } from '../sheets/gateway.js';
 import { pgAppendRows, pgBatchUpdateRows, pgEnsureTab, pgReadRow, pgReadTab, pgUpdateRow } from './pg-crud-ops.js';
 import { PostgresOutboxWorker, type OutboxStats } from './pg-outbox-worker.js';
-import { reconcileTabTwoWay, type PostgresParityReport, type TabParityResult } from './pg-parity-reconciler.js';
+import { reconcileTabTwoWay, RemoteGatewayError, type PostgresParityReport, type TabParityResult } from './pg-parity-reconciler.js';
 import { ensureDatabaseExists, ensurePostgresSchema, parsePostgresConfig, type PostgresConnectionConfig } from './pg-schema.js';
 
 export type DualStorageMode = 'PG_PRIMARY' | 'SHEETS_FALLBACK' | 'PG_RECOVERING';
-
-export interface PostgresSyncStatus {
-  enabled: boolean; mode: DualStorageMode; database: string; host: string;
-  dirtyFallbackTabs: number; lastFallbackReason: string | null; lastRecoveredAt: string | null; outbox: OutboxStats;
-}
-export interface PostgresKeepAlivePing {
-  enabled: boolean; alive: boolean; mode: DualStorageMode; latency_ms: number | null; checked_at: string;
-}
+export interface PostgresSyncStatus { enabled: boolean; mode: DualStorageMode; database: string; host: string; dirtyFallbackTabs: number; lastFallbackReason: string | null; lastRecoveredAt: string | null; outbox: OutboxStats; }
+export interface PostgresKeepAlivePing { enabled: boolean; alive: boolean; mode: DualStorageMode; latency_ms: number | null; checked_at: string; }
 
 /** Cổng lưu trữ Kép (PostgreSQL Primary + Google Sheets Async Mirror + Tự động Failover 2 chiều). */
 export class PostgresSyncedSheetsGateway implements SheetsGateway {
@@ -23,9 +17,10 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
   private simulatedOffline = false;
   private lastFallbackReason: string | null = null;
   private lastRecoveredAt: string | null = null;
-  private readonly dirtyTabs = new Set<string>();
+  private readonly dirtyTabs = new Map<string, number>();
   private recoveryTimer: NodeJS.Timeout | null = null;
   private recoveringPromise: Promise<boolean> | null = null;
+  private markDirty(sid: string, tab: string): void { if (sid && tab) { const k = `${sid}::${tab}`; this.dirtyTabs.set(k, (this.dirtyTabs.get(k) ?? 0) + 1); } }
 
   constructor(readonly remote: SheetsGateway, readonly config: PostgresConnectionConfig, outboxIntervalMs = 1200) {
     this.pool = new pg.Pool(config);
@@ -74,10 +69,10 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
         await ensureDatabaseExists(this.config);
         await ensurePostgresSchema(this.pool);
         this.mode = 'PG_RECOVERING';
-        for (const key of Array.from(this.dirtyTabs)) {
+        for (const [key, seq] of Array.from(this.dirtyTabs.entries())) {
           const [sid, tab] = key.split('::');
           if (sid && tab) await reconcileTabTwoWay(this.pool, this.remote, sid, tab);
-          this.dirtyTabs.delete(key);
+          if (this.dirtyTabs.get(key) === seq) this.dirtyTabs.delete(key);
         }
         this.mode = 'PG_PRIMARY';
         this.lastRecoveredAt = new Date().toISOString();
@@ -89,21 +84,17 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
         this.mode = 'SHEETS_FALLBACK';
         this.lastFallbackReason = (err as Error)?.message || String(err);
         return false;
-      } finally {
-        this.recoveringPromise = null;
-      }
+      } finally { this.recoveringPromise = null; }
     })();
     return this.recoveringPromise;
   }
 
   private async runWithFailover<T>(sid: string, tab: string, isWrite: boolean, pgTask: () => Promise<T>, fallbackTask: () => Promise<T>): Promise<T> {
-    if (this.mode !== 'PG_PRIMARY' || this.simulatedOffline) {
-      if (isWrite && sid && tab) this.dirtyTabs.add(`${sid}::${tab}`);
-      return fallbackTask();
-    }
+    if (this.mode !== 'PG_PRIMARY' || this.simulatedOffline) { if (isWrite) this.markDirty(sid, tab); return fallbackTask(); }
     try { return await pgTask(); } catch (err) {
+      if (err instanceof RemoteGatewayError) throw err.cause ?? err;
       this.enterFallback(err);
-      if (isWrite && sid && tab) this.dirtyTabs.add(`${sid}::${tab}`);
+      if (isWrite) this.markDirty(sid, tab);
       return fallbackTask();
     }
   }
@@ -119,7 +110,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
   }
   async appendRows(sid: string, tab: string, rows: string[][]): Promise<number> {
     if (rows.length === 0) return 2;
-    return this.runWithFailover(sid, tab, true, async () => { const r = await pgAppendRows(this.pool, sid, tab, rows); this.worker.wake(); return r; }, () => this.remote.appendRows(sid, tab, rows));
+    return this.runWithFailover(sid, tab, true, async () => { const r = await pgAppendRows(this.pool, this.remote, sid, tab, rows); this.worker.wake(); return r; }, () => this.remote.appendRows(sid, tab, rows));
   }
   async updateRow(sid: string, tab: string, row: number, values: string[]): Promise<void> {
     const clean = values.map((v) => String(v ?? ''));
@@ -131,13 +122,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
   }
 
   async listTabs(spreadsheetId: string): Promise<string[]> {
-    if (this.mode === 'PG_PRIMARY' && !this.simulatedOffline) {
-      try {
-        const pgTabs = await this.pool.query<{ tab_name: string }>(`SELECT tab_name FROM umbm_sheet_tabs WHERE spreadsheet_id = $1`, [spreadsheetId]);
-        if (pgTabs.rows.length > 0) return pgTabs.rows.map((r) => r.tab_name);
-      } catch { /* fallback */ }
-    }
-    return this.remote.listTabs(spreadsheetId).catch(() => [] as string[]);
+    return this.remote.listTabs(spreadsheetId);
   }
 
   async createMonthlySpreadsheet(params: CreateMonthlySpreadsheetParams): Promise<CreatedMonthlySpreadsheet> {
@@ -172,8 +157,8 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
     await this.worker.flushAll();
     const details: TabParityResult[] = [];
     if (this.mode === 'PG_PRIMARY' && !this.simulatedOffline) {
-      const isMem = this.remote.constructor.name === 'InMemorySheetsGateway';
-      const cond = isMem ? `spreadsheet_id LIKE 'mem%'` : `spreadsheet_id NOT LIKE 'mem%'`;
+      const isMem = Boolean((this.remote as { isInMemory?: boolean }).isInMemory || this.remote.constructor.name === 'InMemorySheetsGateway');
+      const cond = isMem ? `spreadsheet_id LIKE 'mem-%'` : `spreadsheet_id NOT LIKE 'mem-%'`;
       const tabs = await this.pool.query<{ spreadsheet_id: string; tab_name: string }>(
         `SELECT spreadsheet_id, tab_name FROM umbm_sheet_tabs WHERE ${cond} ORDER BY spreadsheet_id, tab_name`,
       );
@@ -182,7 +167,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
           details.push(await reconcileTabTwoWay(this.pool, this.remote, t.spreadsheet_id, t.tab_name));
         } catch (err) {
           const code = Number((err as { code?: number; status?: number })?.code ?? (err as { status?: number })?.status ?? 0);
-          if (code === 404 || t.spreadsheet_id.startsWith('mem')) {
+          if (code === 404 || t.spreadsheet_id.startsWith('mem-')) {
             await this.pool.query(`DELETE FROM umbm_sheet_tabs WHERE spreadsheet_id = $1 AND tab_name = $2`, [t.spreadsheet_id, t.tab_name]);
           } else {
             throw err;

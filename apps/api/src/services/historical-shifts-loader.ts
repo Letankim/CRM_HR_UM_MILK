@@ -114,8 +114,7 @@ export async function loadShiftsAcrossPartitions(
     if (spreadsheetId && tab && k !== activeKey) targets.set(k, { spreadsheetId, tab, filterUncoveredMonthsOnly });
   };
 
-  const activeAll = db.shiftAssignments.all(true);
-  const seenIds = new Set<string>(activeAll.map((a) => a.id));
+  const seenIds = new Set<string>(db.shiftAssignments.all(false).map((a) => a.id));
   const seenSemantic = new Set<string>();
   const merged: ShiftAssignment[] = [];
 

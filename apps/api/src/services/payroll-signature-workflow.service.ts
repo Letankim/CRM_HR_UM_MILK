@@ -1,7 +1,7 @@
 import { DRIVE_FOLDERS, SYSTEM_CONFIG, type PayPeriod, type User } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { AppError, Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { nowIso, vnNow } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { ensureSyncedNotifications } from './notification-sync.service.js';
@@ -37,7 +37,7 @@ export function notifyPayrollRoleWithEmail(
       to, recipientName: u.display_name || u.username, template: 'PAYSLIP_PUBLISHED', referenceCode: params.refCode,
       subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${params.title} (${params.refCode})`,
       summary: params.body,
-      metadata: [{ label: 'Mã kỳ lương', value: params.refCode }, { label: 'Thời gian thực hiện', value: dayjs().format('HH:mm DD/MM/YYYY') }],
+      metadata: [{ label: 'Mã kỳ lương', value: params.refCode }, { label: 'Thời gian thực hiện', value: vnNow().format('HH:mm DD/MM/YYYY') }],
       actionLabel: role === 'ADMIN' ? 'Mở Bảng lương & Ký phê duyệt' : 'Mở Bảng lương & Xử lý',
       actionUrl: `${origin}/admin/payroll`,
     }, { dedupeKey: `payroll_wf:${role}:${params.entityId}:v${params.version ?? 1}:${to}` });
@@ -49,7 +49,7 @@ export function notifyPayrollRoleWithEmail(
       ctx.email.enqueue({
         to: fallback, recipientName: role === 'ADMIN' ? 'Ban Quản trị' : 'Bộ phận Kế toán', template: 'PAYSLIP_PUBLISHED', referenceCode: params.refCode,
         subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${params.title} (${params.refCode})`, summary: params.body,
-        metadata: [{ label: 'Mã kỳ lương', value: params.refCode }, { label: 'Thời gian thực hiện', value: dayjs().format('HH:mm DD/MM/YYYY') }],
+        metadata: [{ label: 'Mã kỳ lương', value: params.refCode }, { label: 'Thời gian thực hiện', value: vnNow().format('HH:mm DD/MM/YYYY') }],
         actionLabel: 'Mở Bảng lương & Phê duyệt', actionUrl: `${origin}/admin/payroll`,
       }, { dedupeKey: `payroll_wf:${role}:${params.entityId}:v${params.version ?? 1}:${fallback}` });
     }
@@ -58,6 +58,15 @@ export function notifyPayrollRoleWithEmail(
 }
 
 /** Bước 1: Kế toán rà soát xong gửi bảng lương trình Quản trị phê duyệt (DRAFT -> RECONCILE) */
+export function assertPeriodApprovalSoD(actor: { id: string; role: string; hasSysConfig?: boolean }, before: PayPeriod): void {
+  if (actor.role !== 'ADMIN' && !actor.hasSysConfig) {
+    throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Chỉ Ban Quản trị mới có quyền phê duyệt bảng lương');
+  }
+  if (before.reconciled_by === actor.id && actor.role !== 'ADMIN') {
+    throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Người trình đối soát không thể tự phê duyệt kỳ lương (nguyên tắc tách biệt 3 chữ ký)');
+  }
+}
+
 export async function submitPeriodToAdmin(ctx: AppContext, periodId: string, note: string, actor: User): Promise<PayPeriod> {
   const before = ctx.db.payPeriods.get(periodId);
   if (!before) throw Errors.notFound('Không tìm thấy kỳ lương');

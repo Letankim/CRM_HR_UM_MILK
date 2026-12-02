@@ -1,16 +1,7 @@
 import {
-  ACCOUNT_STATUS_LABELS,
-  DEFAULT_SHIFT_LABELS,
-  EMPLOYEE_STAGE_LABELS,
-  EMPLOYEE_STATUS_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
-  PAY_RATE_TYPE_LABELS,
-  PAY_RATE_UNIT_LABELS,
-  ROLE_LABELS,
-  SALARY_PROFILE_STATUS_LABELS,
-  STAFF_GROUP_LABELS,
-  type Employee,
-  type User,
+  ACCOUNT_STATUS_LABELS, DEFAULT_SHIFT_LABELS, EMPLOYEE_STAGE_LABELS, EMPLOYEE_STATUS_LABELS,
+  EMPLOYMENT_TYPE_LABELS, PAY_RATE_TYPE_LABELS, PAY_RATE_UNIT_LABELS, ROLE_LABELS,
+  SALARY_PROFILE_STATUS_LABELS, STAFF_GROUP_LABELS, type Employee, type User,
 } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
@@ -204,4 +195,18 @@ export function mapEmployeeRecord(e: Employee, ctx: AppContext) {
     avatarFileId: e.avatar_file_id || null, avatarUrl: resolveAvatarUrl(e.avatar_file_id),
     note: e.note || '', version: e.version, created_at: e.created_at, updated_at: e.updated_at,
   };
+}
+
+export function maskEmployeeRow<T extends ReturnType<typeof mapEmployeeRecord>>(row: T, canSeeSalary: boolean, canSeePersonal: boolean): T {
+  return {
+    ...row,
+    ...(canSeeSalary ? {} : { salaryOfficialAmountVnd: 0, salaryEffectiveAmountVnd: 0, salaryProbationPercent: null, salaryProfile: null, bankName: '', bankAccountNumber: '', bankAccountHolder: '', taxCode: '' }),
+    ...(canSeePersonal ? {} : { citizenId: '' }),
+  };
+}
+
+export function maskEmployeeForPerms<T extends ReturnType<typeof mapEmployeeRecord>>(row: T, perms: ReadonlySet<string>): T {
+  const canSeeSalary = perms.has('payroll.read') || perms.has('employee.manage') || perms.has('system.config');
+  const canSeePersonal = perms.has('employee.manage') || perms.has('system.config');
+  return maskEmployeeRow(row, canSeeSalary, canSeePersonal);
 }

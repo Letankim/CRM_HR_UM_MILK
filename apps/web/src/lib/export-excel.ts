@@ -19,6 +19,13 @@ export interface ExportExcelOptions<TRow> {
   summaryRow?: (string | number)[];
 }
 
+const FORMULA_PREFIX_RE = /^[\t\r\n ]*[=+\-@]/;
+
+function neutralizeExcelFormula(val: unknown): string {
+  const s = String(val ?? '');
+  return FORMULA_PREFIX_RE.test(s) ? `'${s}` : s;
+}
+
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -27,9 +34,24 @@ function escapeHtml(val: unknown): string {
     .replace(/"/g, '&quot;');
 }
 
+export async function fetchAllPages<T>(
+  fetchPage: (page: number, perPage: number) => Promise<{ items: T[]; hasNext?: boolean; totalPages?: number }>,
+  maxPages = 20,
+  perPage = 100,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await fetchPage(page, perPage);
+    if (res.items.length > 0) all.push(...res.items);
+    const hasMore = res.hasNext ?? (res.totalPages ? page < res.totalPages : false);
+    if (!hasMore || res.items.length === 0) break;
+  }
+  return all;
+}
+
 /**
  * Xuất bảng dữ liệu ra định dạng Microsoft Excel (.xls) có tiêu đề doanh nghiệp,
- * định dạng cột, căn lề số tiền VNĐ và dòng tổng cộng cuối bảng.
+ * chống injection công thức, định dạng cột theo giờ Việt Nam (+07:00) và dòng tổng cộng.
  */
 export function exportToExcel<TRow>({
   fileName,
@@ -40,7 +62,7 @@ export function exportToExcel<TRow>({
   summaryRow,
 }: ExportExcelOptions<TRow>): void {
   const colSpan = Math.max(columns.length, 2);
-  const exportedAt = new Date().toLocaleString('vi-VN');
+  const exportedAt = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
   const headerCells = columns
     .map(
@@ -58,7 +80,7 @@ export function exportToExcel<TRow>({
           const formatted =
             col.isCurrency && typeof raw === 'number'
               ? `${raw.toLocaleString('vi-VN')} đ`
-              : escapeHtml(raw ?? '');
+              : escapeHtml(typeof raw === 'number' ? raw : neutralizeExcelFormula(raw));
           const bg = idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
           return `<td style="background-color:${bg};padding:6px 10px;border:1px solid #E2E8F0;text-align:${align};mso-number-format:'\\@';">${formatted}</td>`;
         })
@@ -72,7 +94,7 @@ export function exportToExcel<TRow>({
         .map(
           (cell, i) =>
             `<td style="background-color:#EFF6FF;color:#0F172A;font-weight:700;padding:8px 10px;border:1px solid #93C5FD;text-align:${columns[i]?.isCurrency ? 'right' : 'left'};">${
-              typeof cell === 'number' ? `${cell.toLocaleString('vi-VN')} đ` : escapeHtml(cell)
+              typeof cell === 'number' ? `${cell.toLocaleString('vi-VN')} đ` : escapeHtml(neutralizeExcelFormula(cell))
             }</td>`,
         )
         .join('')}</tr>`

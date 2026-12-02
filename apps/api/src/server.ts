@@ -9,6 +9,8 @@ import type { AppContext, GoogleStatus } from './context.js';
 import { Database } from './data/database.js';
 import { createMemoryGateway, DEMO_PASSWORD, DEMO_PIN, MEMORY_IDS } from './data/memory-seed.js';
 import { Realtime } from './realtime/realtime.js';
+import { flushCoalescedPhotoPatches } from './routes/attendance-photo-storage.js';
+import { flushBackgroundSideEffects, loadDatabaseWithRetry } from './services/background-write.js';
 import { AuditService } from './services/audit.service.js';
 import { startAnnouncementScheduler, sweepDueScheduledAnnouncements } from './services/announcement-scheduler.service.js';
 import { BackupService } from './services/backup.service.js';
@@ -34,9 +36,9 @@ async function main() {
   let google: GoogleStatus;
   let googleClients: ReturnType<typeof createGoogleClients> | undefined;
   let mailSender: ((payload: { to: string; subject: string; html: string }) => Promise<void>) | undefined;
-  const smtpSender = env.GMAIL_APP_PASSWORD.trim()
+  const smtpSender = env.EMAIL_ENABLED && env.EMAIL_FROM_ADDRESS && env.SMTP_HOST && env.SMTP_PORT && env.GMAIL_APP_PASSWORD
     ? (payload: { to: string; subject: string; html: string }) =>
-        sendSmtpTlsMail({ host: env.SMTP_HOST, port: env.SMTP_PORT, user: env.EMAIL_FROM_ADDRESS, pass: env.GMAIL_APP_PASSWORD, fromName: env.EMAIL_FROM_NAME }, payload)
+        sendSmtpTlsMail({ host: env.SMTP_HOST, port: env.SMTP_PORT!, user: env.EMAIL_FROM_ADDRESS, pass: env.GMAIL_APP_PASSWORD, fromName: env.EMAIL_FROM_NAME }, payload)
     : undefined;
 
   if (env.DATA_BACKEND === 'google') {
@@ -151,14 +153,14 @@ async function main() {
     realtime: () => realtime,
   };
   app = await buildApp(ctx);
-  realtime = new Realtime(app, tokens, auth, env.API_PUBLIC_ORIGIN);
+  realtime = new Realtime(app, tokens, auth, env.API_PUBLIC_ORIGIN, env.CORS_ALLOWED_ORIGINS.split(','));
 
   await app.listen({ port: env.API_PORT, host: '0.0.0.0' });
   let stopAnnouncementScheduler = () => {};
   let stopInterviewReminderScheduler = () => {};
   let stopFormSyncScheduler = () => {};
   try {
-    await db.loadAll();
+    await loadDatabaseWithRetry(() => db.loadAll(), isAuthRevokedError, (attempt, err) => app.log.warn({ attempt, err }, 'Thử nạp lại Google Sheets sau lỗi tạm thời'));
     email.hydrateFromDatabase();
     await ensureStartupOnePersonPerShiftMigration(ctx, 'startup-sync').catch(() => undefined);
     await reconciliation.scanAndRepair({ autoFix: true, actorId: 'startup-sync' }).catch(() => undefined);
@@ -201,6 +203,8 @@ async function main() {
     db.stopAutoRefresh();
     await realtime?.close();
     await app.close();
+    await flushCoalescedPhotoPatches(ctx);
+    await flushBackgroundSideEffects();
     await queue.drain();
     await pgGateway?.close();
     process.exit(0);

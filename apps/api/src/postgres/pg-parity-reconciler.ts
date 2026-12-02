@@ -3,6 +3,14 @@ import type { SheetsGateway } from '../sheets/gateway.js';
 import { computeRowHash, extractRowVersion, normalizeCellsWidth } from './pg-schema.js';
 import { buildRowUpsertQuery, resolvePgTableDescriptor } from './pg-table-registry.js';
 
+export class RemoteGatewayError extends Error {
+  constructor(cause: unknown) {
+    super((cause as Error)?.message || String(cause));
+    this.name = 'RemoteGatewayError';
+    this.cause = cause;
+  }
+}
+
 export interface TabParityResult {
   spreadsheetId: string;
   tab: string;
@@ -39,7 +47,12 @@ export async function hydrateTabFromRemoteToPostgres(
   tab: string,
 ): Promise<string[][]> {
   const desc = resolvePgTableDescriptor(tab);
-  const remoteRows = await remote.readTab(spreadsheetId, tab);
+  let remoteRows: string[][];
+  try {
+    remoteRows = await remote.readTab(spreadsheetId, tab);
+  } catch (err) {
+    throw new RemoteGatewayError(err);
+  }
   const rawHeaders = (remoteRows[0] ?? []).map((c) => String(c ?? ''));
   const hasValidHeader = rawHeaders[0] === 'id';
   const headers = hasValidHeader && rawHeaders.length >= desc.columns.length ? rawHeaders : [...desc.columns];
@@ -95,6 +108,11 @@ export async function reconcileTabTwoWay(
   tab: string,
 ): Promise<TabParityResult> {
   const desc = resolvePgTableDescriptor(tab);
+  const seqSnap = await pool.query<{ max_seq: string | null }>(
+    `SELECT COALESCE(MAX(seq_id), 0)::text AS max_seq FROM umbm_sheet_outbox WHERE spreadsheet_id = $1 AND tab_name = $2 AND status = 'PENDING'`,
+    [spreadsheetId, tab],
+  );
+  const maxPendingSeq = Number(seqSnap.rows[0]?.max_seq ?? 0);
   const tabMeta = await pool.query<{ headers_json: string[]; hydrated_at: string | null }>(
     `SELECT headers_json, hydrated_at FROM umbm_sheet_tabs WHERE spreadsheet_id = $1 AND tab_name = $2`,
     [spreadsheetId, tab],
@@ -182,12 +200,19 @@ export async function reconcileTabTwoWay(
 
   if (pushedToSheets > 0 || pulledToPostgres > 0 || realignedRows > 0) {
     await hydrateTabFromRemoteToPostgres(pool, remote, spreadsheetId, tab);
-  } else {
-    await pool.query(
-      `UPDATE umbm_sheet_tabs SET last_reconciled_at = NOW() WHERE spreadsheet_id = $1 AND tab_name = $2`,
-      [spreadsheetId, tab],
-    );
   }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`UPDATE umbm_sheet_tabs SET last_reconciled_at = NOW() WHERE spreadsheet_id = $1 AND tab_name = $2`, [spreadsheetId, tab]);
+    if (maxPendingSeq > 0) {
+      await client.query(
+        `DELETE FROM umbm_sheet_outbox WHERE spreadsheet_id = $1 AND tab_name = $2 AND status = 'PENDING' AND seq_id <= $3`,
+        [spreadsheetId, tab, maxPendingSeq],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK').catch(() => undefined); throw e; } finally { client.release(); }
 
   return { spreadsheetId, tab, pushedToSheets, pulledToPostgres, realignedRows };
 }

@@ -61,6 +61,15 @@ export interface RawQuestion {
 
 export const sampledQuestionsByAttemptId = new Map<string, RawQuestion[]>();
 
+export function putSampledQuestions(attemptId: string, questions: RawQuestion[]): void {
+  sampledQuestionsByAttemptId.delete(attemptId);
+  if (sampledQuestionsByAttemptId.size >= 500) {
+    const oldest = sampledQuestionsByAttemptId.keys().next().value;
+    if (oldest) sampledQuestionsByAttemptId.delete(oldest);
+  }
+  sampledQuestionsByAttemptId.set(attemptId, questions);
+}
+
 export function parseRawQuestions(rawJson?: string): RawQuestion[] {
   try {
     const arr = JSON.parse(rawJson || '[]');

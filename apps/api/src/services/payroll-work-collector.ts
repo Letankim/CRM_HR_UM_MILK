@@ -1,9 +1,11 @@
-import { DEFAULT_SHIFT_LABELS, PAYROLL_WORK_SOURCE_LABELS, SYSTEM_CONFIG, type Employee } from '@umbm/shared';
+import { computeLateFine, DEFAULT_SHIFT_LABELS, PAYROLL_WORK_SOURCE_LABELS, SYSTEM_CONFIG, type Employee } from '@umbm/shared';
 import type { AppContext } from '../context.js';
-import { dayjs } from '../lib/time.js';
-import { parseHm } from '../routes/attendance-helpers.js';
+import { APP_TZ, dayjs } from '../lib/time.js';
+import { resolveShiftTimeDetails } from '../routes/account-employee-sync.js';
+import { parseHm, resolveShiftBasePayVnd } from '../routes/attendance-helpers.js';
 import { resolveWorkCollectorStores } from './data-partition-employee.helper.js';
 import type { WorkEntry } from './payroll-calculator.js';
+import { computeOvertimeMinutes } from './schedule-staffing-helper.js';
 import { getVnNowDateAndHm } from './shift-absent-scanner.js';
 
 const COUNTED_STATUSES = new Set(['PUBLISHED', 'COMPLETED']);
@@ -34,6 +36,7 @@ export interface CollectedWorkSummary {
   absentCount: number;
   lateCount: number;
   lateMinutesTotal: number;
+  lateFineVnd: number;
   checkedInShiftsCount: number;
   adjustedShiftsCount: number;
   scheduledOnlyShiftsCount: number;
@@ -93,7 +96,7 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
   const entries: WorkEntry[] = [];
   const shiftLogs: ShiftPayrollLog[] = [];
   const usedAdjIds = new Set<string>(), usedLeaveDates = new Set<string>(), usedSwapOutIds = new Set<string>(), usedSwapInIds = new Set<string>();
-  let absentCount = 0, lateCount = 0, lateMinutesTotal = 0, checkedInShiftsCount = 0, adjustedShiftsCount = 0, scheduledOnlyShiftsCount = 0;
+  let absentCount = 0, lateCount = 0, lateMinutesTotal = 0, lateFineVnd = 0, checkedInShiftsCount = 0, adjustedShiftsCount = 0, scheduledOnlyShiftsCount = 0;
   const { todayStr, nowHm } = getVnNowDateAndHm();
   const isVitest = Boolean(process.env.VITEST);
 
@@ -104,7 +107,7 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
     const checkIn = evs.find((e) => e.type === 'CHECK_IN'), checkOut = evs.find((e) => e.type === 'CHECK_OUT');
     const adj = approvedAdjs.find((ad) => ad.assignment_id === a.id || (!ad.assignment_id && ad.work_date === a.work_date && ad.shift_code === a.shift_code));
     const pendAdj = pendingAdjs.find((ad) => ad.assignment_id === a.id || (!ad.assignment_id && ad.work_date === a.work_date && ad.shift_code === a.shift_code));
-    const checkInHm = checkIn ? dayjs(checkIn.server_time).format('HH:mm') : '', checkOutHm = checkOut ? dayjs(checkOut.server_time).format('HH:mm') : '';
+    const checkInHm = checkIn ? dayjs(checkIn.server_time).tz(APP_TZ).format('HH:mm') : '', checkOutHm = checkOut ? dayjs(checkOut.server_time).tz(APP_TZ).format('HH:mm') : '';
     const isExpired = a.work_date < todayStr || (a.work_date === todayStr && nowHm > endAt);
     const isExpiredUnpunched = a.status === 'PUBLISHED' && isExpired && !(isVitest && a.source === 'SEED');
 
@@ -139,8 +142,12 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
     const isSwap = Boolean(matchedSwap || a.swapped_from_employee_id || isEmgRep);
     const swapAllowanceVnd = !isSwap ? 0 : matchedSwap ? (matchedSwap.allowance_eligible ? Math.max(0, Math.round(Number(matchedSwap.allowance_amount_vnd ?? 0))) : 0) : (isEmgRep ? SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd : 0);
 
-    const lateMins = checkIn ? (checkIn.late_minutes || Math.max(0, parseHm(checkInHm) - parseHm(a.start_at || '07:00'))) : 0;
-    if (lateMins > 0) { lateCount += 1; lateMinutesTotal += lateMins; }
+    const inAdj = Boolean(checkIn && (checkIn.idempotency_key?.startsWith('adj_') || String(checkIn.anomaly_flags_json || '').includes('HR_APPROVED_EVIDENCE') || empAdjsAll.some((ad) => ad.status === 'APPROVED' && (ad.punch_type === 'FULL_SHIFT' || ad.punch_type === 'CHECK_IN') && (ad.assignment_id === a.id || (!ad.assignment_id && ad.work_date === a.work_date && ad.shift_code === a.shift_code)))));
+    const lateMins = checkIn && !inAdj ? (checkIn.late_minutes || Math.max(0, parseHm(checkInHm) - parseHm(a.start_at || '07:00'))) : 0;
+    if (lateMins > 0) {
+      lateCount += 1; lateMinutesTotal += lateMins;
+      lateFineVnd += checkIn!.late_fine_vnd && checkIn!.late_fine_vnd > 0 ? checkIn!.late_fine_vnd : computeLateFine(lateMins, resolveShiftBasePayVnd(ctx, emp, a)).fineVnd;
+    }
 
     let baseHours = a.scheduled_hours || 5, extraOt = 0;
     let status: ShiftPayrollLog['status'] = 'SCHEDULE_PUBLISHED', statusLabel = 'Ca phân công chính thức';
@@ -156,7 +163,7 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
       checkedInShiftsCount += 1;
       status = 'ATTENDANCE_FULL';
       statusLabel = lateMins > 0 ? `Đã chấm công (Trễ ${lateMins}p)` : 'Đã chấm công Vào/Ra hợp lệ';
-      const outOverMins = checkOutHm ? parseHm(checkOutHm) - parseHm(endAt) : 0;
+      const outOverMins = checkOut ? computeOvertimeMinutes(a.work_date, a.start_at || '07:00', endAt, checkOut.server_time) : 0;
       if (outOverMins >= 30 && a.day_type !== 'OT') extraOt = Math.round((outOverMins / 60) * 100) / 100;
     } else if (checkIn || checkOut) {
       checkedInShiftsCount += 1;
@@ -182,8 +189,10 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
 
   for (const sw of swapsReceived.filter((s) => !usedSwapInIds.has(s.id))) {
     const swAllowance = sw.allowance_eligible ? Math.max(0, Math.round(Number(sw.allowance_amount_vnd ?? 0))) : 0;
-    entries.push({ assignmentId: sw.from_assignment_id || sw.id, date: sw.from_work_date, hours: 5, otHours: 0, isSwap: true, swapAllowanceVnd: swAllowance });
-    shiftLogs.push({ date: sw.from_work_date, shiftCode: sw.from_shift_code, shiftLabel: cleanShiftLabel(sw.from_shift_code), shiftTime: '07:00 – 12:00', status: 'SCHEDULE_PUBLISHED', statusLabel: `Nhận đổi ca (${sw.swap_code})`, hours: 5, otHours: 0, isSwapIn: true, swapAllowanceVnd: swAllowance, lateMinutes: 0, checkInHm: '', checkOutHm: '', note: sw.reason });
+    const swDetails = resolveShiftTimeDetails(ctx, sw.from_shift_code, sw.to_assignment_id || sw.from_assignment_id, sw.target_branch_id || sw.branch_id || emp?.branch_id || '', empId, sw.from_work_date);
+    const swHours = Number(swDetails.scheduledHours || 5), swRange = swDetails.shiftTimeRange || '07:00 – 12:00';
+    entries.push({ assignmentId: sw.from_assignment_id || sw.id, date: sw.from_work_date, hours: swHours, otHours: 0, isSwap: true, swapAllowanceVnd: swAllowance });
+    shiftLogs.push({ date: sw.from_work_date, shiftCode: sw.from_shift_code, shiftLabel: cleanShiftLabel(sw.from_shift_code), shiftTime: swRange, status: 'SCHEDULE_PUBLISHED', statusLabel: `Nhận đổi ca (${sw.swap_code})`, hours: swHours, otHours: 0, isSwapIn: true, swapAllowanceVnd: swAllowance, lateMinutes: 0, checkInHm: '', checkOutHm: '', note: sw.reason });
   }
 
   for (const l of approvedLeaves.filter((x) => !usedLeaveDates.has(x.leave_date))) {
@@ -198,7 +207,7 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
   const source: keyof typeof PAYROLL_WORK_SOURCE_LABELS = checkedInShiftsCount > 0 || adjustedShiftsCount > 0 ? 'ATTENDANCE_CONFIRMED' : 'SCHEDULE_PUBLISHED';
 
   return {
-    entries, absentCount, lateCount, lateMinutesTotal,
+    entries, absentCount, lateCount, lateMinutesTotal, lateFineVnd,
     checkedInShiftsCount, adjustedShiftsCount, scheduledOnlyShiftsCount,
     leaveOffCount: approvedLeaves.length, swappedOutCount: swapsGivenOut.length,
     shiftLogs, source,

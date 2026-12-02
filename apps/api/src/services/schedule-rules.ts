@@ -1,7 +1,7 @@
 import { addDaysYmd, DEFAULT_SHIFT_LABELS, isOfficeEmployeeSpec, type AttendanceEvent, type Employee, type ShiftAssignment } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs } from '../lib/time.js';
+import { dayjs, todayLocal } from '../lib/time.js';
 import { findLinkedUserForEmployee } from '../routes/employee-mapper.js';
 import { readPartitionRegistry } from './data-partition.service.js';
 import { findPartitionAwareRecord, getCachedPartitionStore, resolveTargetMonthForRecord } from './partition-write-router.js';
@@ -85,7 +85,7 @@ export interface ProbationCycle { start: string; end: string; dates: string[]; w
 /** Chu kỳ thử việc mặc định 12 ngày: Cửa hàng tối đa 5 ngày OFF (7 ca làm); Khối văn phòng tối đa 2 ngày OFF (10 ca làm). */
 export function resolveProbationCycle(emp: Employee, fallbackStart?: string): ProbationCycle {
   const days = emp.probation_cycle_days || 12;
-  let start = emp.probation_start || fallbackStart || dayjs().format('YYYY-MM-DD');
+  let start = emp.probation_start || fallbackStart || todayLocal();
   if (emp.stage === 'PROBATION' && fallbackStart && addDaysYmd(start, days - 1) < fallbackStart) {
     start = fallbackStart;
   }

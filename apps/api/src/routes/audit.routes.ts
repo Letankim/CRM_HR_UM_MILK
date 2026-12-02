@@ -12,7 +12,7 @@ import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
-import { requirePermission } from '../plugins/auth-context.js';
+import { auditContext, requirePermission } from '../plugins/auth-context.js';
 
 const zAuditListQuery = zListQueryBase.extend({
   entity: z.string().max(64).optional(),
@@ -115,7 +115,7 @@ export async function auditRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post(
     '/api/admin/audit-logs/archive',
-    { preHandler: requirePermission('system.audit.read', 'system.config') },
+    { preHandler: requirePermission('system.config') },
     async (request) => {
       const body = zArchiveAuditBody.parse(request.body ?? {});
       const auditStore = await ctx.db.audit();
@@ -164,6 +164,13 @@ export async function auditRoutes(app: FastifyInstance, ctx: AppContext) {
         );
       }
 
+      await ctx.audit.record(auditContext(request), {
+        action: body.mode === 'RESTORE' ? 'audit.restore' : 'audit.archive',
+        entity: 'AUDIT_LOG',
+        entityId: `archive_${targets.length}`,
+        after: { mode: body.mode, count: targets.length, reason: body.reason },
+      });
+
       return sendSuccess(
         request,
         body.mode === 'RESTORE'
@@ -176,29 +183,9 @@ export async function auditRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.delete(
     '/api/admin/audit-logs/:id',
-    { preHandler: requirePermission('system.audit.read', 'system.config') },
-    async (request) => {
-      const { id } = request.params as { id: string };
-      const auditStore = await ctx.db.audit();
-      const target = auditStore.all(true).find((r) => r.id === id);
-      if (!target) throw Errors.notFound('Bản ghi kiểm toán', id);
-      const actorId = request.auth!.user.id;
-      const now = nowIso();
-      await auditStore.softDelete(id, target.version, actorId);
-      await ctx.db.backupLog.insert(
-        {
-          kind: 'PRE_OPERATION',
-          started_at: now,
-          finished_at: now,
-          status: 'SUCCESS',
-          drive_folder_id: 'AUDIT_ARCHIVE',
-          files_count: 1,
-          rows_json: JSON.stringify({ type: 'AUDIT_LOG_SINGLE_ARCHIVE', archived_id: id, action: target.action }),
-          error: '',
-        },
-        actorId,
-      );
-      return sendSuccess(request, 'Đã chuyển bản ghi kiểm toán vào Kho Lưu Trữ và làm trống khỏi danh sách hiện hành', { id });
+    { preHandler: requirePermission('system.config') },
+    async () => {
+      throw Errors.forbidden('Nhật ký kiểm toán là dữ liệu bất biến, không cho phép xóa khỏi hệ thống');
     },
   );
 }

@@ -22,7 +22,7 @@ import { isVipOffWindowActive } from '../services/weekly-off-gate.service.js';
 import { extractMonthKeyFromDate, findPartitionAwareRecord, getCachedPartitionStore, getPartitionStore, insertPartitionAwareRecord, nextPartitionCode, resolveTargetMonthForRecord } from '../services/partition-write-router.js';
 import { emitScheduleRealtime, healBranchConsistency, resolveEmployeeBranchId, resolveShiftTimeDetails } from './account-employee-sync.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
-import { assertEmergencyLeaveAllowed, completeEmergencyLeaveSideEffects, registerLeaveRequestGateRoutes } from './leave-requests.routes.js';
+import { assertEmergencyLeaveAllowed, executeEmergencyLeaveSaga, registerLeaveRequestGateRoutes } from './leave-requests.routes.js';
 
 const zYmd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày nghỉ phải theo định dạng YYYY-MM-DD');
 const zCreateLeaveBody = z.object({
@@ -34,8 +34,7 @@ const zCreateLeaveBody = z.object({
 });
 const zDecideLeaveBody = z.object({ version: z.coerce.number().int().min(1), decision: z.enum(['APPROVED', 'REJECTED']), decision_reason: z.string().trim().max(300).optional().default('') });
 const zWorkflowQuery = zListQueryBase.extend({ branch_id: z.string().trim().optional(), status: z.string().trim().optional(), from_date: z.string().trim().optional(), to_date: z.string().trim().optional() });
-const ACTIVE_LEAVE = (s: string) => s !== 'REJECTED' && s !== 'CANCELLED';
-const vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
+const ACTIVE_LEAVE = (s: string) => s !== 'REJECTED' && s !== 'CANCELLED', vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
 
 function assertSelfLeaveAllowed(ctx: AppContext, emp: Employee, leaveDate: string): { limit: number; used: number } {
   const settings = getOperationSettings(ctx.db), { todayStr, nowHm } = getVnNowDateAndHm(), isEmp = matchEmp(emp);
@@ -93,9 +92,13 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       await getPartitionStore(ctx.db, 'LEAVE_REQUESTS', m, request.auth!.user.id);
       await getPartitionStore(ctx.db, 'SHIFT_ASSIGNMENTS', m, request.auth!.user.id);
     }
-    const actor = request.auth!.user, isSelf = findLinkedEmployeeForUser(actor, ctx)?.id === emp.id, isEmp = matchEmp(emp);
-    if (isEmployeeRole(actor.role) && !isSelf) throw Errors.forbidden('Bạn chỉ được đăng ký nghỉ OFF cho chính mình');
-    if (!isSelf) assertBranchAccess(request, emp.branch_id);
+    const actor = request.auth!.user, perms = request.auth!.permissions, isSelf = findLinkedEmployeeForUser(actor, ctx)?.id === emp.id, isEmp = matchEmp(emp);
+    if (!isSelf) {
+      if (isEmployeeRole(actor.role) || (!perms.has('leave.approve') && !perms.has('schedule.publish') && !perms.has('employee.manage'))) {
+        throw Errors.forbidden('Bạn chỉ được đăng ký nghỉ OFF cho chính mình');
+      }
+      assertBranchAccess(request, emp.branch_id);
+    }
     const isEmergency = body.kind === 'DOT_XUAT';
     if (isEmergency) assertEmergencyLeaveAllowed(emp);
     if (isSelf && !isEmergency) {
@@ -136,16 +139,16 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       const shStore = await getPartitionStore<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', m, actor.id);
       const exShift = shStore.find((a) => isEmp(a.employee_id) && a.work_date === d && a.day_type !== 'OFF');
       const shiftCode = exShift?.shift_code || emp.default_shift_code || body.shift_code;
-      const item = await insertPartitionAwareRecord<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', {
+      const leaveData = {
         request_code: nextPartitionCode(lvStore, 'OFF-', 'request_code'), employee_id: emp.id, branch_id: emp.branch_id,
         leave_date: d, kind: effectiveKind, shift_code: shiftCode, reason: body.reason, status: targetStatus, employee_stage: emp.stage,
         schedule_week_id: weekLockCode(emp.branch_id, mondayOfWeek(d), m), assignment_id: exShift?.id ?? '',
         quota_cycle_used: quota.used + i + 1, quota_cycle_limit: quota.limit, ...computeLeaveStaffing(emp.branch_id, d, shiftCode, emp.id),
         submitted_at: now, store_reviewed_by: '', store_reviewed_at: '', decided_by: targetStatus === 'APPROVED' ? actor.id : '',
         decision_reason: targetStatus === 'APPROVED' ? 'Tự động duyệt ngay theo cơ chế đăng ký sớm (Ai đăng ký trước được trước)' : '', decided_at: targetStatus === 'APPROVED' ? now : '',
-      }, d, actor.id);
-      if (isEmergency) await completeEmergencyLeaveSideEffects(ctx, emp, item, actor.id);
-      else if (targetStatus === 'APPROVED') {
+      };
+      const item = isEmergency ? await executeEmergencyLeaveSaga(ctx, { emp, payload: leaveData, workDate: d, actorId: actor.id }) : await insertPartitionAwareRecord<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', leaveData, d, actor.id);
+      if (!isEmergency && targetStatus === 'APPROVED') {
         for (const a of shStore.filter((x) => isEmp(x.employee_id) && x.work_date === d && x.day_type !== 'OFF')) {
           await clearShiftAttendanceOnWorkflowOverride(ctx.db, a, actor.id, 'Tự động gỡ ca làm việc do đăng ký nghỉ OFF đã được duyệt ngay');
           await shStore.softDelete(a.id, a.version, actor.id);
@@ -166,6 +169,7 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!found || !before) throw Errors.notFound('Đơn xin nghỉ OFF', id);
     const emp = findLinkedEmployeeForUser(actor, ctx);
     if (!emp || !matchEmp(emp)(before.employee_id)) throw Errors.forbidden('Bạn chỉ được hủy đơn nghỉ OFF của chính mình');
+    assertDateNotLockedByPayroll(ctx.db, before.leave_date, 'hủy đơn nghỉ OFF');
     if (before.status !== 'PENDING' && before.status !== 'DRAFT' && before.status !== 'APPROVED') throw Errors.badRequest('Đơn nghỉ OFF đã được xử lý, không thể hủy');
     if (emp.stage === 'PROBATION' ? Boolean(findProbationLock(ctx, emp, resolveProbationCycle(emp, getVnNowDateAndHm().todayStr).start)) : Boolean(findWeekLock(ctx, emp.branch_id, mondayOfWeek(before.leave_date)))) throw Errors.badRequest('HR đã chốt lịch tuần / chu kỳ này, không thể tự hủy đơn nghỉ OFF');
     const updated = await found.store.update(id, before.version, { status: 'CANCELLED', decided_at: nowIso(), decision_reason: 'Nhân viên tự hủy đơn trước khi HR chốt lịch' }, actor.id);
@@ -180,6 +184,10 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     assertDateNotLockedByPayroll(ctx.db, before.leave_date, 'phê duyệt đơn nghỉ OFF');
     if (body.decision === 'REJECTED' && !body.decision_reason.trim()) throw Errors.fieldValidation('decision_reason', 'REQUIRED_FIELD', 'Vui lòng nhập lý do từ chối đơn xin nghỉ OFF', '');
     const actorId = request.auth!.user.id, emp = ctx.db.employees.get(before.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === before.employee_id);
+    const actorEmp = findLinkedEmployeeForUser(request.auth!.user, ctx);
+    if (request.auth!.user.role !== 'ADMIN' && actorEmp && (before.employee_id === actorEmp.id || Boolean(emp && emp.id === actorEmp.id))) {
+      throw Errors.forbidden('Bạn không thể tự phê duyệt đơn nghỉ OFF của chính mình');
+    }
     const beforeConflict = evaluateLeaveRequestConflict(ctx, before), isTargetEmp = (eid: string) => eid === before.employee_id || Boolean(emp && matchEmp(emp)(eid));
     const shStore = await getPartitionStore<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', found.monthKey, actorId);
     const swStore = await getPartitionStore<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', found.monthKey, actorId);

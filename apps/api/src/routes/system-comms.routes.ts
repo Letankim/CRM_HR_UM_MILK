@@ -33,15 +33,7 @@ const zToggleMaintenanceBody = z.object({
   expected_end_at: z.preprocess((v) => (v === null || v === undefined ? '' : String(v)), z.string().default('')),
 });
 const zTriggerBackupBody = z.object({ kind: z.enum(['DAILY', 'CRITICAL', 'PRE_OPERATION', 'WEEKLY', 'MONTHLY']).default('PRE_OPERATION'), action: z.enum(['BACKUP', 'RESTORE_VERIFY']).default('BACKUP') });
-const zSystemSettingsBody = z.object({
-  key: z.string().trim().min(2),
-  value: z.string().trim().optional().default(''),
-  value_json: z.string().trim().optional().default(''),
-  label: z.string().trim().optional().default(''),
-  description: z.string().trim().optional().default(''),
-  category: z.string().trim().optional().default('GENERAL'),
-  note: z.string().trim().optional().default(''),
-});
+const zSystemSettingsBody = z.object({ key: z.string().trim().min(2), value: z.string().trim().optional().default(''), value_json: z.string().trim().optional().default(''), label: z.string().trim().optional().default(''), description: z.string().trim().optional().default(''), category: z.string().trim().optional().default('GENERAL'), note: z.string().trim().optional().default('') });
 
 const DEFAULT_SYSTEM_SETTINGS = [
   { key: 'BRAND_NAME', label: 'Tên thương hiệu hệ thống', value: SYSTEM_CONFIG.brandName, category: 'UI_BRAND', value_type: 'STRING', note: 'Hiển thị trên Sidebar và Header' },
@@ -102,6 +94,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!before) throw Errors.notFound('Chính sách hệ thống', id);
     if (!canModifyRecord(request.auth!.user, before)) throw Errors.forbidden('Bạn chỉ được phép chỉnh sửa chính sách do chính mình tạo ra (ngoại trừ Quản trị viên)');
     if (before.is_locked_policy && !body.owner_override_approved) throw Errors.badRequest('Chính sách cốt lõi này đã khóa bảo vệ (12 ngày thử việc / 30.000đ đổi ca) — chỉ sửa khi có xác nhận phê duyệt từ Chủ sở hữu');
+    if (body.owner_override_approved && !request.auth!.permissions.has('system.config')) throw Errors.forbidden('Chỉ Quản trị hệ thống mới có quyền phê duyệt ghi đè chính sách cốt lõi');
     const updated = await ctx.db.policies.update(before.id, body.version, {
       key: body.key ?? before.key, category: body.category ?? before.category, value_json: body.value_json,
       title: body.title ?? body.description ?? before.title, note: body.content_html ?? body.note ?? before.note,
@@ -129,6 +122,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!before) throw Errors.notFound('Chính sách hệ thống', id);
     if (!canModifyRecord(request.auth!.user, before)) throw Errors.forbidden('Bạn chỉ được phép xóa chính sách do chính mình tạo ra (ngoại trừ Quản trị viên)');
     if (before.is_locked_policy && !body.owner_override_approved) throw Errors.badRequest('Chính sách cốt lõi đang khóa bảo vệ');
+    if (body.owner_override_approved && !request.auth!.permissions.has('system.config')) throw Errors.forbidden('Chỉ Quản trị hệ thống mới có quyền ghi đè chính sách cốt lõi');
     await ctx.db.policies.softDelete(id, body.version ?? before.version, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), { action: 'policy.delete', entity: 'POLICIES', entityId: id, before: { key: before.key } });
     return sendSuccess(request, 'Đã xóa chính sách vận hành', { id });
@@ -150,7 +144,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     return sendSuccess(request, body.enabled ? 'Đã BẬT chế độ bảo trì hệ thống và phát thông báo toàn trang' : 'Đã TẮT chế độ bảo trì — hệ thống hoạt động bình thường trở lại', updated);
   });
 
-  app.get('/api/admin/backups', { preHandler: requireAuth() }, async (request) => {
+  app.get('/api/admin/backups', { preHandler: requirePermission('system.backup') }, async (request) => {
     const query = zListQueryBase.extend({ status: z.string().trim().optional() }).parse(request.query ?? {});
     await ctx.backup.healInterruptedBackups().catch(() => undefined);
     const items = ctx.db.backupLog
@@ -197,7 +191,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
       const item = found ? { ...def, ...found } : { id: `set-${def.key}`, ...def, version: 1 };
       return { ...item, value_json: item.value, description: `${item.label} — ${item.note}` };
     });
-    for (const s of stored) if (!merged.some((m) => m.key === s.key) && !/secret|token|key|password/i.test(s.key)) merged.push({ ...s, value_json: s.value, description: s.label || s.note });
+    for (const s of stored) if (!merged.some((m) => m.key === s.key) && s.category !== 'ZALO_HR_ACCOUNT' && !/secret|token|key|password|zalo|cookie|credential|partition_registry/i.test(s.key)) merged.push({ ...s, value_json: s.value, description: s.label || s.note });
     return sendSuccess(request, 'Lấy cấu hình cài đặt hệ thống thành công', merged);
   });
 
@@ -205,7 +199,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = zSystemSettingsBody.parse(request.body), actorId = request.auth!.user.id;
     const val = body.value || body.value_json;
     if (!val) throw Errors.fieldValidation('value', 'REQUIRED_FIELD', 'Giá trị tham số hệ thống là bắt buộc', '');
-    if (/secret|token|private_key|password/i.test(body.key)) throw Errors.badRequest('Vì lý do bảo mật, hệ thống không cho phép lưu mật khẩu hoặc khóa bảo mật tại mục cài đặt chung');
+    if (/secret|token|private_key|password|zalo|cookie|credential/i.test(body.key) || body.category === 'ZALO_HR_ACCOUNT') throw Errors.badRequest('Vì lý do bảo mật, hệ thống không cho phép lưu mật khẩu hoặc khóa bảo mật tại mục cài đặt chung');
     const existing = ctx.db.systemSettings.find((s) => s.key === body.key);
     const saved = existing
       ? await ctx.db.systemSettings.update(existing.id, existing.version, { value: val, label: body.label || body.description || existing.label, note: body.note || body.description || existing.note }, actorId)

@@ -15,36 +15,16 @@ import { extractGoogleDriveFileId, loadMktMediaFile, persistMktMediaUpload } fro
 import { buildConfiguredAudienceGroups, doesUserMatchAudience, jobPositionsAndAudiencesRoutes } from './job-positions-and-audiences.routes.js';
 
 const COMMS_PERMS = ['comms.manage', 'notification.send', 'employee.manage', 'system.config', 'payroll.manage', 'schedule.propose'] as const;
-const zCampaignBody = z.object({
-  version: z.coerce.number().int().min(1).optional(), code: z.string().trim().optional().default(''), campaign_code: z.string().trim().optional().default(''),
-  name: z.string().trim().min(2), status: z.preprocess((v) => (v === 'RUNNING' || v === 'SCHEDULED' || v === 'PAUSED' ? 'ACTIVE' : v || 'ACTIVE'), z.enum(['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED'])).default('ACTIVE'),
-  start_at: z.string().optional().default('2026-10-01'), end_at: z.string().optional().default('2026-11-30'), description: z.string().max(400).optional().default(''), note: z.string().max(400).optional().default(''),
-});
-const zAnnouncementBody = z.object({
-  version: z.coerce.number().int().min(1).optional(), campaign_id: z.string().optional().default(''),
-  title: z.string().trim().min(3, 'Tiêu đề bản tin tối thiểu 3 ký tự'), summary: z.string().trim().max(300).default(''),
-  body_md: z.string().trim().optional(), body: z.string().trim().optional(),
-  priority: z.enum(['NORMAL', 'HIGH', 'URGENT']).default('NORMAL'), status: z.enum(['DRAFT', 'SCHEDULED', 'SENT', 'FAILED']).optional(),
-  publish_now: z.boolean().optional(), scheduled_at: z.string().optional().default(''),
-  audience_scope: z.string().optional().default('ALL'), audience_target: z.string().optional().default('ALL'),
-  cta_label: z.string().trim().max(80).optional().default(''), cta_link: z.string().trim().max(200).optional().default('/nv/ban-tin'),
-  media_ids: z.string().optional().default('[]'), requires_ack: z.boolean().optional().default(false),
-});
-
-const zMediaBody = z.object({
-  version: z.coerce.number().int().min(1).optional(), code: z.string().trim().optional().default(''),
-  file_name: z.string().trim().min(2, 'Tên tệp media tối thiểu 2 ký tự'), mime_type: z.string().trim().default('application/octet-stream'),
-  size_bytes: z.coerce.number().int().min(0).default(0), file_base64: z.string().optional().default(''),
-  drive_file_id: z.string().trim().optional().default(''), drive_url: z.string().trim().optional().default(''),
-  category: z.enum(['BANNER', 'SOP_DOC', 'EVENT_PHOTO', 'POLICY_PDF', 'ARCHIVE_PACKAGE', 'OFFICE_SHEET', 'VIDEO_AUDIO']).default('BANNER'), is_internal_only: z.boolean().default(true),
-});
+const zCampaignBody = z.object({ version: z.coerce.number().int().min(1).optional(), code: z.string().trim().optional().default(''), campaign_code: z.string().trim().optional().default(''), name: z.string().trim().min(2), status: z.preprocess((v) => (v === 'RUNNING' || v === 'SCHEDULED' || v === 'PAUSED' ? 'ACTIVE' : v || 'ACTIVE'), z.enum(['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED'])).default('ACTIVE'), start_at: z.string().optional().default('2026-10-01'), end_at: z.string().optional().default('2026-11-30'), description: z.string().max(400).optional().default(''), note: z.string().max(400).optional().default('') });
+const zAnnouncementBody = z.object({ version: z.coerce.number().int().min(1).optional(), campaign_id: z.string().optional().default(''), title: z.string().trim().min(3, 'Tiêu đề bản tin tối thiểu 3 ký tự'), summary: z.string().trim().max(300).default(''), body_md: z.string().trim().optional(), body: z.string().trim().optional(), priority: z.enum(['NORMAL', 'HIGH', 'URGENT']).default('NORMAL'), status: z.enum(['DRAFT', 'SCHEDULED', 'SENT', 'FAILED']).optional(), publish_now: z.boolean().optional(), scheduled_at: z.string().optional().default(''), audience_scope: z.string().optional().default('ALL'), audience_target: z.string().optional().default('ALL'), cta_label: z.string().trim().max(80).optional().default(''), cta_link: z.string().trim().max(200).optional().default('/nv/ban-tin'), media_ids: z.string().optional().default('[]'), requires_ack: z.boolean().optional().default(false) });
+const zMediaBody = z.object({ version: z.coerce.number().int().min(1).optional(), code: z.string().trim().optional().default(''), file_name: z.string().trim().min(2, 'Tên tệp media tối thiểu 2 ký tự'), mime_type: z.string().trim().default('application/octet-stream'), size_bytes: z.coerce.number().int().min(0).default(0), file_base64: z.string().optional().default(''), drive_file_id: z.string().trim().optional().default(''), drive_url: z.string().trim().optional().default(''), category: z.enum(['BANNER', 'SOP_DOC', 'EVENT_PHOTO', 'POLICY_PDF', 'ARCHIVE_PACKAGE', 'OFFICE_SHEET', 'VIDEO_AUDIO']).default('BANNER'), is_internal_only: z.boolean().default(true) });
 
 export async function mktCommsRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.get('/api/mkt/media/files/:id', async (req, reply) => {
+  app.get('/api/mkt/media/files/:id', { preHandler: requireAuth() }, async (req, reply) => {
     const { id } = req.params as { id: string }, loaded = await loadMktMediaFile(ctx, id);
     if (!loaded) throw Errors.notFound('Tệp Media nội bộ', id);
     const disp = /^(image\/|video\/|audio\/|text\/|application\/pdf)/i.test(loaded.mimeType) ? 'inline' : 'attachment';
-    return reply.header('Content-Type', loaded.mimeType).header('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(loaded.fileName)}`).header('Cache-Control', 'public, max-age=86400').send(loaded.buffer);
+    return reply.header('Content-Type', loaded.mimeType).header('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(loaded.fileName)}`).header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox').header('Cache-Control', 'private, max-age=86400').send(loaded.buffer);
   });
   const canModify = (u: { id: string; role: string; username: string; display_name?: string }, rec: { created_by: string; approved_by?: string; owner_id?: string; uploaded_by?: string }) =>
     u.role === 'ADMIN' || rec.created_by === u.id || rec.owner_id === u.id || rec.uploaded_by === u.id || Boolean(rec.approved_by && (rec.approved_by === u.username || rec.approved_by === u.display_name));
@@ -101,7 +81,7 @@ export async function mktCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     await sweepDueScheduledAnnouncements(ctx);
     return sendSuccess(req, 'Lấy danh sách bản tin truyền thông nội bộ thành công', buildCommsPayload(true, req.auth?.user, req.auth?.branchScope));
   });
-  app.get('/api/admin/comms', { preHandler: requireAuth() }, async (req) => {
+  app.get('/api/admin/comms', { preHandler: requirePermission(...COMMS_PERMS) }, async (req) => {
     await sweepDueScheduledAnnouncements(ctx);
     return sendSuccess(req, 'Lấy dữ liệu truyền thông nội bộ thành công', buildCommsPayload(false, req.auth?.user, req.auth?.branchScope));
   });
@@ -166,7 +146,11 @@ export async function mktCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     return sendSuccess(req, 'Đã xóa bản tin nội bộ', { id });
   });
   app.post('/api/announcements/:id/ack', { preHandler: requireAuth() }, async (req) => {
-    const { id } = req.params as { id: string }, uid = req.auth!.user.id, now = nowIso(), existing = ctx.db.deliveryLogs.find((l) => l.announcement_id === id && l.recipient_user_id === uid);
+    const { id } = req.params as { id: string }, uid = req.auth!.user.id, now = nowIso(), anc = ctx.db.announcements.get(id);
+    if (!anc) throw Errors.notFound('Bản tin nội bộ', id);
+    const u = req.auth!.user;
+    if (!['ADMIN', 'MKT', 'HR'].includes(u.role) && anc.created_by !== uid && !doesUserMatchAudience(ctx, u, anc.audience_scope || 'ALL', anc.audience_json)) throw Errors.forbidden('Bạn không thuộc đối tượng nhận bản tin này');
+    const existing = ctx.db.deliveryLogs.find((l) => l.announcement_id === id && l.recipient_user_id === uid);
     if (existing) await ctx.db.deliveryLogs.update(existing.id, existing.version, { read_at: existing.read_at || now, ack_at: now, status: 'SENT' }, uid);
     else await ctx.db.deliveryLogs.insert({ announcement_id: id, recipient_user_id: uid, channel: 'IN_APP_PORTAL', status: 'SENT', attempts: 1, last_error: '', branch_id: 'ALL', sent_at: now, delivered_at: now, read_at: now, ack_at: now }, uid);
     return sendSuccess(req, 'Đã ghi nhận xác nhận đọc bản tin thành công', { id, ack_at: now });

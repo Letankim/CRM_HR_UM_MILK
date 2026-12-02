@@ -5,6 +5,7 @@ import { Alert, Button, Card, Col, Descriptions, Flex, Input, Progress, Row, Sel
 import type { ColumnsType } from 'antd/es/table';
 import { DownloadOutlined, HddOutlined, SearchOutlined } from '@ant-design/icons';
 import { exportToExcel } from '@/lib/export-excel';
+import { vnTodayYmd } from '@/lib/vn-time';
 import { useDebouncedValue } from '@/lib/use-debounce';
 import { formatBytes, type DevPgTableStat, type DevSystemStatsResponse } from '@/lib/dev-monitor-api';
 
@@ -34,7 +35,7 @@ export function DevPostgresStorageTab({ postgres }: DevPostgresStorageTabProps) 
 
   const handleExportExcel = () => {
     exportToExcel<DevPgTableStat>({
-      fileName: `Bao_cao_Dung_luong_PostgreSQL_${new Date().toISOString().slice(0, 10)}`,
+      fileName: `Bao_cao_Dung_luong_PostgreSQL_${vnTodayYmd()}`,
       sheetTitle: 'THỐNG KÊ DUNG LƯỢNG LƯU TRỮ & BẢNG VẬT LÝ POSTGRESQL',
       subtitle: `Đã dùng: ${postgres.storage.usedMb} MB / ${postgres.storage.quotaMb} MB | Còn trống: ${postgres.storage.freeMb} MB (${postgres.storage.freePercent}%) | Tổng bảng: ${filteredTables.length}`,
       columns: [

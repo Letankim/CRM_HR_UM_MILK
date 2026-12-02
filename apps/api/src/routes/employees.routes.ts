@@ -7,7 +7,7 @@ import { DEMO_PIN } from '../data/memory-seed.js';
 import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
-import { dayjs } from '../lib/time.js';
+import { dayjs, vnStartOfMonth } from '../lib/time.js';
 import { assertBranchAccess, auditContext, filterByBranch, requirePermission } from '../plugins/auth-context.js';
 import { queueEmployeeOnboardedEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
@@ -16,7 +16,7 @@ import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js'
 import { today } from '../services/salary-profile.service.js';
 import { assertAmountInRange, newProfileRow } from '../services/salary-profile.writer.js';
 import { healBranchConsistency, syncAccountFromEmployee } from './account-employee-sync.js';
-import { assertUniquePersonalIdentifiers, mapEmployeeRecord, resolveStaffGroupLabel } from './employee-mapper.js';
+import { assertUniquePersonalIdentifiers, mapEmployeeRecord, maskEmployeeForPerms, maskEmployeeRow, resolveStaffGroupLabel } from './employee-mapper.js';
 import { employeeActionRoutes } from './employees-actions.routes.js';
 import { saveEmployeeAvatar } from '../services/employee-avatar.service.js';
 import { zSalaryProfileFields } from './salary-profile.schemas.js';
@@ -66,14 +66,6 @@ const zCreateEmployeeBody = z.object({
   username: z.string().trim().max(32).optional().default(''),
   initial_pin: z.string().trim().min(6, 'Mã PIN đăng nhập phải gồm đúng 6 chữ số').max(128).or(z.literal('')).optional().default(''),
 });
-
-function maskEmployeeRow(row: ReturnType<typeof mapEmployeeRecord>, canSeeSalary: boolean, canSeePersonal: boolean) {
-  return {
-    ...row,
-    ...(canSeeSalary ? {} : { salaryOfficialAmountVnd: 0, salaryEffectiveAmountVnd: 0, salaryProbationPercent: null, salaryProfile: null, bankName: '', bankAccountNumber: '', bankAccountHolder: '', taxCode: '' }),
-    ...(canSeePersonal ? {} : { citizenId: '' }),
-  };
-}
 
 export async function employeeRoutes(app: FastifyInstance, ctx: AppContext) {
   const READ_PERMS = ['employee.read', 'employee.manage', 'account.read', 'account.manage', 'schedule.read', 'schedule.propose', 'schedule.publish', 'payroll.read', 'payroll.manage', 'candidate.manage', 'interview.manage', 'test.manage'] as const;
@@ -126,6 +118,9 @@ export async function employeeRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!phone) throw Errors.fieldValidation('phone_number', 'INVALID_PHONE', 'Số điện thoại phải gồm 10 chữ số bắt đầu bằng số 0', rawPhone);
     const linkedExisting = body.link_user_id ? ctx.db.users.get(body.link_user_id) : undefined;
     if (body.link_user_id && !linkedExisting) throw Errors.fieldValidation('link_user_id', 'INVALID_VALUE', 'Tài khoản người dùng được chọn không tồn tại', body.link_user_id);
+    if (linkedExisting && !isEmployeeRole(linkedExisting.role) && !request.auth!.permissions.has('account.manage')) {
+      throw Errors.forbidden('Bạn không có quyền liên kết hồ sơ với tài khoản quản trị hoặc khối văn phòng');
+    }
 
     const empCode = (body.employee_code || `NV${String(ctx.db.employees.all(true).length + 1).padStart(4, '0')}`).toUpperCase();
     const targetUsername = (body.username || `nv.${empCode.toLowerCase()}`).toLowerCase();
@@ -196,7 +191,7 @@ export async function employeeRoutes(app: FastifyInstance, ctx: AppContext) {
           name: 'INSERT_INITIAL_SALARY_PROFILE',
           run: async (s) => {
             if (!body.salary || !s.emp) return;
-            const initialFrom = body.salary.effective_from || body.probation_start || dayjs().startOf('month').format('YYYY-MM-DD');
+            const initialFrom = body.salary.effective_from || body.probation_start || vnStartOfMonth();
             await ctx.db.payRates.insert(newProfileRow(s.emp, body.salary, actorId, initialFrom, '', 'Thiết lập lương ban đầu khi tiếp nhận nhân sự', ctx.db), actorId);
           },
         },
@@ -214,7 +209,7 @@ export async function employeeRoutes(app: FastifyInstance, ctx: AppContext) {
     const onboardSecret = created.user_id ? (body.link_user_id ? (body.initial_pin && body.initial_pin.length >= 6 ? body.initial_pin : undefined) : (body.create_account ? effectiveCreatePin : undefined)) : undefined;
     queueEmployeeOnboardedEmail(ctx, created, request.auth?.user.email, onboardSecret);
     reply.code(201);
-    return sendSuccess(request, 'Đã tạo hồ sơ nhân sự mới và đề xuất tài khoản ở trạng thái Chờ Quản trị viên kích hoạt', mapEmployeeRecord(ctx.db.employees.get(created.id) || created, ctx));
+    return sendSuccess(request, 'Đã tạo hồ sơ nhân sự mới và đề xuất tài khoản ở trạng thái Chờ Quản trị viên kích hoạt', maskEmployeeForPerms(mapEmployeeRecord(ctx.db.employees.get(created.id) || created, ctx), request.auth!.permissions));
   });
   await employeeActionRoutes(app, ctx);
 }

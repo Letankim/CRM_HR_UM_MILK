@@ -1,10 +1,17 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { DRIVE_FOLDERS, type Employee, type EmployeeContractItem } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { nowIso } from '../lib/time.js';
 import { detectBufferMimeType, extractGoogleDriveFileId, guessMimeByExtension } from '../services/mkt-media-storage.service.js';
+
+function safeContractPath(dir: string, filePart?: string): string | null {
+  const clean = basename(String(filePart ?? '').trim());
+  if (!clean || clean === '.' || clean === '..') return null;
+  const root = resolve(dir), full = resolve(root, clean);
+  return full.startsWith(root + sep) ? full : null;
+}
 
 const contractRamCache = new Map<string, { buffer: Buffer; mime: string }>();
 const driveFolderSyncThrottle = new Map<string, number>();
@@ -25,28 +32,26 @@ export function putContractCache(keys: (string | undefined)[], buffer: Buffer, m
 export function evictContractCache(keys: (string | undefined)[]): void {
   for (const k of keys) if (k) contractRamCache.delete(k);
 }
-
 export function parseEmployeeContracts(raw?: string | null): EmployeeContractItem[] {
   if (!raw?.trim()) return [];
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return (parsed as EmployeeContractItem[]).slice().sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
-  } catch {
-    return [];
-  }
+    return Array.isArray(parsed) ? (parsed as EmployeeContractItem[]).slice().sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || '')) : [];
+  } catch { return []; }
 }
 
 export async function saveContractToDisk(ctx: AppContext, safeCode: string, fileDiskName: string, buf: Buffer): Promise<void> {
   for (const dir of [join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode), join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode)]) {
-    try { await mkdir(dir, { recursive: true }); await writeFile(join(dir, fileDiskName), buf); } catch { /* ignore */ }
+    const safePath = safeContractPath(dir, fileDiskName);
+    if (safePath) try { await mkdir(dir, { recursive: true }); await writeFile(safePath, buf); } catch { /* ignore */ }
   }
 }
 
 export async function deleteContractFromDisk(ctx: AppContext, safeCode: string, filePart?: string): Promise<void> {
   if (!filePart) return;
   for (const dir of [join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode), join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode)]) {
-    try { await unlink(join(dir, filePart)); } catch { /* ignore */ }
+    const safePath = safeContractPath(dir, filePart);
+    if (safePath) try { await unlink(safePath); } catch { /* ignore */ }
   }
 }
 
@@ -132,24 +137,23 @@ export async function resolveContractFileBuffer(ctx: AppContext, emp: Employee, 
   const ramHit = (target?.id && contractRamCache.get(target.id)) || (target?.driveFileId && contractRamCache.get(target.driveFileId));
   if (ramHit) return ramHit;
 
-  const filePart = target?.localBackupPath?.split('/').pop() || '';
+  const filePart = target?.localBackupPath ? basename(target.localBackupPath) : '';
   const candidates: string[] = [];
+  const contractDirs = [
+    join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode),
+    join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode),
+    join(process.cwd(), 'storage', 'contracts', safeCode),
+  ];
   if (filePart) {
-    candidates.push(
-      join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode, filePart),
-      join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode, filePart),
-      join(process.cwd(), 'storage', 'contracts', safeCode, filePart),
-    );
+    for (const dir of contractDirs) { const p = safeContractPath(dir, filePart); if (p) candidates.push(p); }
   }
-  if (target?.localBackupPath) {
-    candidates.push(join(process.cwd(), target.localBackupPath), join(process.cwd(), 'apps', 'api', target.localBackupPath));
-  }
-  for (const dir of [join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode), join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode)]) {
+  for (const dir of contractDirs.slice(0, 2)) {
     if (existsSync(dir)) {
       try {
         const files = readdirSync(dir);
         const match = files.find((f) => (target?.id && f.startsWith(target.id)) || (fileName && f.endsWith(fileName.replace(/[^a-zA-Z0-9._-]/g, '_'))));
-        if (match) candidates.push(join(dir, match));
+        const safeMatch = match ? safeContractPath(dir, match) : null;
+        if (safeMatch) candidates.push(safeMatch);
       } catch { /* ignore */ }
     }
   }

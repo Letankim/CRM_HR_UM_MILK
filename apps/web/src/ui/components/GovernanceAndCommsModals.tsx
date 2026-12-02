@@ -4,7 +4,7 @@ import { Button, Col, Descriptions, Form, Input, Modal, Row, Select, Space, Swit
 import type { FormInstance } from 'antd';
 import { CheckCircleOutlined, CloseOutlined, EditOutlined, LinkOutlined, PaperClipOutlined, SaveOutlined, SendOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { TABLE_DISPLAY_LABELS } from '@umbm/shared';
+import { sanitizeRichHtml, TABLE_DISPLAY_LABELS } from '@umbm/shared';
 import { StatusTag } from '../StatusTag';
 import { useClientPagination } from '../hooks/useClientPagination';
 import { BaseDetailDrawer } from './BaseDetailDrawer';
@@ -210,7 +210,7 @@ export function GovernanceDetailDrawer({
               <Descriptions.Item label="Tóm tắt nội dung" span={2}>{String(record.summary)}</Descriptions.Item>
             ) : null}
           </Descriptions>
-          <div style={{ padding: '14px 18px', border: '1px solid #E5E7EB', borderRadius: 4, background: '#FFFFFF', lineHeight: 1.7 }} dangerouslySetInnerHTML={{ __html: html }} />
+          <div style={{ padding: '14px 18px', border: '1px solid #E5E7EB', borderRadius: 4, background: '#FFFFFF', lineHeight: 1.7 }} dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(html) }} />
           {kind === 'announcement' && <MediaAttachmentSection items={attachments} />}
         </Space>
       )}

@@ -11,10 +11,9 @@ import { SocketEvents } from '../realtime/realtime.js';
 import { resolveRolePortalPath, resolveUserPersonalRealEmail, webOrigin } from '../services/account-email-dispatcher.js';
 import { sweepDueScheduledAnnouncements } from '../services/announcement-scheduler.service.js';
 import { resolveAnnouncementMediaAttachments } from '../services/comms-media-helper.js';
-import { ensureSyncedNotifications, isNotificationCreatedByOrSelfAction } from '../services/notification-sync.service.js';
+import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
 import { resolveNotificationEventTime } from '../services/notification-time.js';
-import { resolveEmployeeBranchId } from './account-employee-sync.js';
-import { doesUserMatchAudience } from './job-positions-and-audiences.routes.js';
+import { buildNotifVisibilityLookup, escapeNotifHtml, isNotificationVisibleToUser, splitNotifCsv } from './notification-access-helper.js';
 
 function resolveNotificationLinkForRole(n: NotificationRow, role: Role): string {
   const isEmp = isEmployeeRole(role), raw = (n.link || '').replace('/nv/cong-cua-toi', '/nv/cong');
@@ -58,7 +57,7 @@ const zCreateNotificationBody = z.object({ title: z.string().trim().min(3, 'Tiê
 const zBulkIdsBody = z.object({ ids: z.array(z.string()).optional() });
 
 export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.get('/api/notifications/recipients', { preHandler: requireAuth() }, async (request) => {
+  app.get('/api/notifications/recipients', { preHandler: requirePermission('comms.manage', 'notification.send', 'employee.manage', 'account.manage', 'interview.manage', 'candidate.manage') }, async (request) => {
     const scope = request.auth!.branchScope;
     const empByKey = new Map(ctx.db.employees.all().flatMap((e) => [[e.id, e] as const, [e.employee_code, e] as const, ...(e.user_id ? [[`u:${e.user_id}`, e] as const] : [])]));
     const items = ctx.db.users.all().filter((u) => {
@@ -78,55 +77,15 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     if (query.refresh === '1') await Promise.all([ctx.db.notifications.refreshIfIdle(), ctx.db.users.refreshIfIdle()]);
     await sweepDueScheduledAnnouncements(ctx); await ensureSyncedNotifications(ctx);
 
-    const usersMap = new Map(ctx.db.users.all().map((u) => [u.id, u]));
-    const ancsMap = new Map(ctx.db.announcements.all().map((a) => [a.id, a]));
-    const empByKey = new Map(ctx.db.employees.all().flatMap((e) => [[e.id, e] as const, [e.employee_code, e] as const, ...(e.user_id ? [[`u:${e.user_id}`, e] as const] : [])]));
-    const myEmp = (user.employee_id ? empByKey.get(user.employee_id) : undefined) ?? empByKey.get(`u:${user.id}`) ?? null;
-    const splitCsv = (raw: string) => (raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const lookup = buildNotifVisibilityLookup(ctx, user);
+    const { usersMap, ancsMap } = lookup;
 
     const seenVisibleKeys = new Set<string>();
-    const isGlobalBackofficeRole = ['ADMIN', 'HR', 'FINANCE', 'MKT'].includes(user.role);
-    const resolveNotifMeta = (n: NotificationRow): { branchId: string; isBoOrHr: boolean } => {
-      const rawId = (n.entity_id || '').replace(/_(STORE_CONFIRMED|APPROVED|REJECTED|PENDING_PEER|PEER_ACCEPTED|ESCALATED)$/, '');
-      const checkEmp = (eid?: string, fb = '', creatorId = '') => {
-        const emp = eid ? empByKey.get(eid) : undefined;
-        const creatorRole = creatorId ? usersMap.get(creatorId)?.role : undefined;
-        const empUserRole = emp?.user_id ? usersMap.get(emp.user_id)?.role : undefined;
-        const isBoOrHr = emp?.staff_group === 'BACKOFFICE' || ['ADMIN', 'HR', 'FINANCE', 'MKT', 'STORE'].includes(empUserRole || '') || ['ADMIN', 'HR', 'FINANCE', 'MKT'].includes(creatorRole || '');
-        return { branchId: (emp?.branch_id || (eid ? resolveEmployeeBranchId(ctx, eid, fb || n.branch_id) : fb || n.branch_id)) || 'ALL', isBoOrHr };
-      };
-      if (n.entity_type === 'ATT_ADJ_HR') { const adj = ctx.db.attendanceAdjustments.get(rawId); return checkEmp(adj?.employee_id, adj?.branch_id, adj?.created_by); }
-      if (n.entity_type === 'LEAVE_ROLE') { const l = ctx.db.leaveRequests.get(rawId); return checkEmp(l?.employee_id, l?.branch_id, l?.created_by); }
-      if (n.entity_type === 'SHIFT_DRAFT_ROLE') { const a = ctx.db.shiftAssignments.get(rawId); return checkEmp(a?.employee_id, a?.branch_id, a?.created_by); }
-      if (n.entity_type === 'SWAP_STORE') { const s = ctx.db.shiftSwaps.get(rawId); return checkEmp(s?.requester_id, s?.branch_id, s?.created_by); }
-      return { branchId: n.branch_id || 'ALL', isBoOrHr: false };
-    };
     const allRows = ctx.db.notifications.all();
     const dedupNewest: { row: NotificationRow; sheetIdx: number; eventTime: string; eventMs: number }[] = [];
     for (let sheetIdx = allRows.length - 1; sheetIdx >= 0; sheetIdx--) {
       const n = allRows[sheetIdx]!;
-      if (isNotificationCreatedByOrSelfAction(ctx, n, user.id, myEmp)) continue;
-      if (n.entity_type === 'MANUAL' && n.created_by === user.id && !splitCsv(n.recipient_user_id).includes(user.id)) continue;
-
-      let matched = false;
-      if (n.entity_type === 'ANNOUNCEMENTS' && n.entity_id) {
-        const anc = ancsMap.get(n.entity_id);
-        if (anc) matched = doesUserMatchAudience(ctx, user, anc.audience_scope || 'ALL', anc.audience_json);
-      } else {
-        const userIds = splitCsv(n.recipient_user_id), roles = splitCsv(n.recipient_role);
-        if (userIds.includes('NONE')) continue;
-        if (userIds.length > 0 && !userIds.includes('ALL')) {
-          matched = userIds.includes(user.id);
-        } else {
-          const { branchId: notifBranch, isBoOrHr } = resolveNotifMeta(n);
-          const isWorkflowRoleNotif = ['ATT_ADJ_HR', 'LEAVE_ROLE', 'SHIFT_DRAFT_ROLE', 'SWAP_STORE', 'EMG_STORE'].includes(n.entity_type);
-          if (user.role === 'STORE' && ((n.entity_type === 'ATT_ADJ_HR' && n.entity_id.endsWith('_STORE_CONFIRMED')) || (n.entity_type === 'EMG_STORE' && n.entity_id.endsWith('_ESCALATED')) || (isWorkflowRoleNotif && isBoOrHr))) continue;
-          const inBranch = isGlobalBackofficeRole || (branchScope === 'ALL' && !isWorkflowRoleNotif) || (!isWorkflowRoleNotif && (!notifBranch || notifBranch === 'ALL')) || (Array.isArray(branchScope) && Boolean(notifBranch && notifBranch !== 'ALL') && branchScope.includes(notifBranch));
-          if (!inBranch) continue;
-          matched = (roles.length > 0 && !roles.includes('ALL')) ? roles.includes(user.role) : (userIds.includes('ALL') || roles.includes('ALL') || (userIds.length === 0 && roles.length === 0));
-        }
-      }
-      if (!matched) continue;
+      if (!isNotificationVisibleToUser(ctx, n, user, branchScope, lookup)) continue;
 
       const dedupKey = n.entity_type && n.entity_id ? `ent:${n.entity_type}:${n.entity_id}` : `txt:${n.category}:${n.title}:${n.body}`;
       if (seenVisibleKeys.has(dedupKey)) continue;
@@ -138,8 +97,8 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     const chronological = dedupNewest.sort((a, b) => (a.eventMs - b.eventMs) || (a.sheetIdx - b.sheetIdx));
     const enriched = chronological.map(({ row: n, eventTime }, idx) => {
       const anc = n.entity_type === 'ANNOUNCEMENTS' ? ancsMap.get(n.entity_id) : undefined;
-      const userIds = splitCsv(n.recipient_user_id).filter((x) => x !== 'ALL' && x !== 'NONE');
-      const roles = splitCsv(n.recipient_role).filter((x) => x !== 'ALL');
+      const userIds = splitNotifCsv(n.recipient_user_id).filter((x) => x !== 'ALL' && x !== 'NONE');
+      const roles = splitNotifCsv(n.recipient_role).filter((x) => x !== 'ALL');
       const isAncGroup = Boolean(anc && anc.audience_scope && anc.audience_scope !== 'ALL');
       const isPersonal = !isAncGroup && userIds.length > 0;
       const isBroadcast = !isAncGroup && !isPersonal && roles.length === 0;
@@ -148,10 +107,11 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
       const roleLabels = roles.map((r) => ROLE_LABELS[r as Role] ?? r);
       const targetLabel = isAncGroup ? `Nhóm nhận (${userIds.length}): ${userNames.join(', ') || 'Theo nhóm cấu hình'}` : isPersonal ? `Cá nhân (${userNames.length}): ${userNames.join(', ')}` : isBroadcast ? 'Toàn hệ thống (Tất cả vai trò)' : `Nhóm nhân sự: ${roleLabels.join(', ')}`;
       const userReadAt = getUserReadAt(n.read_at, user.id), readStatus = userReadAt ? 'READ' : 'UNREAD';
+      const cleanBody = n.body.replace(/^Mã:\s*[A-Z0-9_]+\s*\([^)]+\)\s*·\s*/i, '');
       return {
-        ...n, created_at: eventTime, link: resolveNotificationLinkForRole(n, user.role), body: n.body.replace(/^Mã:\s*[A-Z0-9_]+\s*\([^)]+\)\s*·\s*/i, ''), read_at: userReadAt, code: anc?.code || `NTF-${String(idx + 1).padStart(4, '0')}`,
+        ...n, created_at: eventTime, link: resolveNotificationLinkForRole(n, user.role), body: cleanBody, read_at: userReadAt, code: anc?.code || `NTF-${String(idx + 1).padStart(4, '0')}`,
         categoryLabel: NOTIFICATION_CATEGORY_LABELS[n.category] ?? n.category, severityLabel: NOTIFICATION_SEVERITY_LABELS[n.severity] ?? n.severity,
-        scopeType, targetLabel, readStatus, readStatusLabel: userReadAt ? 'Đã đọc' : 'Chưa đọc', detailHtml: anc?.body || `<p>${n.body.replace(/^Mã:\s*[A-Z0-9_]+\s*\([^)]+\)\s*·\s*/i, '')}</p>`,
+        scopeType, targetLabel, readStatus, readStatusLabel: userReadAt ? 'Đã đọc' : 'Chưa đọc', detailHtml: anc?.body || `<p>${escapeNotifHtml(cleanBody)}</p>`,
         mediaAttachments: anc ? resolveAnnouncementMediaAttachments(ctx, anc.media_ids, user) : [], ctaLabel: anc?.cta_label || '', ctaLink: anc?.cta_link || '',
       };
     });
@@ -192,8 +152,11 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     return reply.code(201), sendSuccess(request, 'Đã gửi thông báo thành công', created);
   });
   const handleMarkRead = async (request: FastifyRequest) => {
-    const { id } = request.params as { id: string }, userId = request.auth!.user.id, notif = ctx.db.notifications.get(id);
+    const { id } = request.params as { id: string }, user = request.auth!.user, userId = user.id, notif = ctx.db.notifications.get(id);
     if (!notif) throw Errors.notFound('Thông báo', id);
+    if (!isNotificationVisibleToUser(ctx, notif, user, request.auth!.branchScope)) {
+      throw Errors.forbidden('Bạn không có quyền truy cập thông báo này');
+    }
     const map = parseReadMap(notif.read_at); if (!map[userId]) map[userId] = nowIso();
     const updated = await ctx.db.notifications.update(id, notif.version, { read_at: JSON.stringify(map) }, userId);
     return sendSuccess(request, 'Đã đánh dấu đã đọc thông báo', { ...updated, read_at: map[userId] });
@@ -202,7 +165,8 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
   app.post('/api/notifications/:id/read', { preHandler: requireAuth() }, handleMarkRead);
   app.post('/api/notifications/mark-all-read', { preHandler: requireAuth() }, async (request) => {
     const body = zBulkIdsBody.parse(request.body ?? {}), user = request.auth!.user, now = nowIso();
-    const targets = ctx.db.notifications.all().filter((n) => !getUserReadAt(n.read_at, user.id) && (!body.ids?.length || body.ids.includes(n.id)));
+    const lookup = buildNotifVisibilityLookup(ctx, user);
+    const targets = ctx.db.notifications.all().filter((n) => !getUserReadAt(n.read_at, user.id) && (!body.ids?.length || body.ids.includes(n.id)) && isNotificationVisibleToUser(ctx, n, user, request.auth!.branchScope, lookup));
     if (targets.length > 0) {
       const patches = targets.map((n) => { const map = parseReadMap(n.read_at); map[user.id] = now; return { id: n.id, expectedVersion: n.version, patch: { read_at: JSON.stringify(map) } }; });
       await ctx.db.notifications.batchUpdate(patches, user.id);
@@ -210,9 +174,12 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     return sendSuccess(request, `Đã đánh dấu đã đọc ${targets.length} thông báo`, { updatedCount: targets.length });
   });
   app.delete('/api/notifications/:id', { preHandler: requireAuth() }, async (request) => {
-    const { id } = request.params as { id: string }, notif = ctx.db.notifications.get(id);
+    const { id } = request.params as { id: string }, notif = ctx.db.notifications.get(id), actor = request.auth!.user, perms = request.auth!.permissions;
     if (!notif) throw Errors.notFound('Thông báo', id);
-    await ctx.db.notifications.softDelete(id, notif.version, request.auth!.user.id);
+    const isPersonalOwner = notif.recipient_user_id === actor.id || notif.created_by === actor.id;
+    const canDeleteAny = actor.role === 'ADMIN' || perms.has('comms.manage') || perms.has('notification.send');
+    if (!canDeleteAny && !isPersonalOwner) throw Errors.forbidden('Bạn không có quyền xóa thông báo chung của hệ thống');
+    await ctx.db.notifications.softDelete(id, notif.version, actor.id);
     return sendSuccess(request, 'Đã xóa thông báo thành công', { id });
   });
 }

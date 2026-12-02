@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, type PDFFont, type PDFImage } from 'pdf-lib';
 import { SYSTEM_CONFIG } from '@umbm/shared';
-import { dayjs } from '../lib/time.js';
+import { APP_TZ, dayjs, vnNow } from '../lib/time.js';
 import {
   BLACK, BORDER_W, docSoTienBangChu, drawBorderedTableRow, embedPdfSignatureImage,
   ensurePageSpace, PDF_A4_H, PDF_A4_W, PDF_MARGIN, PDF_TABLE_W, WHITE, wrapPdfText, type PdfCursor,
@@ -28,8 +28,8 @@ function loadFontBytes(): { regular: Uint8Array; bold: Uint8Array } {
 }
 
 const fmtMoney = (n: number) => `${Math.round(n || 0).toLocaleString('vi-VN')} đ`;
-const fmtDate = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? dayjs(d).format('DD/MM/YYYY') : d || '—');
-const fmtTs = (d: string | null) => (d ? dayjs(d).format('HH:mm DD/MM/YYYY') : '');
+const fmtDate = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d.trim()) ? dayjs.tz(d.trim(), 'YYYY-MM-DD', APP_TZ).format('DD/MM/YYYY') : /^\d{4}-\d{2}-\d{2}/.test(d) ? vnNow(d).format('DD/MM/YYYY') : d || '—');
+const fmtTs = (d: string | null) => (d ? vnNow(d).format('HH:mm DD/MM/YYYY') : '');
 
 function drawThreeSignatureTableRow(
   cursor: PdfCursor,
@@ -170,7 +170,7 @@ export async function renderPayslipPdf(input: PayslipPdfInput): Promise<Buffer> 
   drawThreeSignatureTableRow(cursor, input.signatures, embeddedSigs, fReg, fBold);
 
   if (cursor.y - 14 >= 18) {
-    cursor.page.drawText(`Ngày xuất phiếu: ${dayjs().format('HH:mm DD/MM/YYYY')} — ${SYSTEM_CONFIG.brandName}`, { x: PDF_MARGIN, y: cursor.y - 12, size: 7.5, font: fReg, color: BLACK });
+    cursor.page.drawText(`Ngày xuất phiếu: ${vnNow().format('HH:mm DD/MM/YYYY')} — ${SYSTEM_CONFIG.brandName}`, { x: PDF_MARGIN, y: cursor.y - 12, size: 7.5, font: fReg, color: BLACK });
   }
   return Buffer.from(await pdfDoc.save());
 }
