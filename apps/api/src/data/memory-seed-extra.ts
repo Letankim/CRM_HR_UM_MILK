@@ -53,8 +53,11 @@ export function seedExtraTables(gw: InMemorySheetsGateway, ctx: { cn1: string; e
   ]);
   gw.seed(MEMORY_IDS.HR, 'TEST_BANK', [[...tbH], row(tbH, { ...sys(testId), code: 'TEST_SOP_01', title: 'Kiểm tra Quy trình Pha chế & An toàn Vệ sinh V5.1', questions_json: questions, duration_minutes: 15, pass_percent: 80, max_attempts: 3, status: 'APPROVED', target_stage: 'PROBATION', staff_group: 'BARISTA', total_questions: 2, approved_by: 'hr', approved_at: now })]);
 
+  const nowDate = new Date();
+  const openIso = new Date(nowDate.getTime() - 3 * 86_400_000).toISOString();
+  const closeIso = new Date(nowDate.getTime() + 30 * 86_400_000).toISOString();
   const taH = SPREADSHEETS.HR.tabs.TEST_ASSIGNMENTS;
-  gw.seed(MEMORY_IDS.HR, 'TEST_ASSIGNMENTS', [[...taH], row(taH, { ...sys(), test_id: testId, employee_id: ctx.emp1Id, branch_id: ctx.cn1, open_at: '2026-10-20T00:00:00+07:00', close_at: '2026-11-30T23:59:59+07:00', assigned_by: 'hr', status: 'ASSIGNED', max_attempts: 3, attempts_used: 0, best_score_percent: 0, passed: false, note: 'Bài thi bắt buộc trước khi chuyển chính thức' })]);
+  gw.seed(MEMORY_IDS.HR, 'TEST_ASSIGNMENTS', [[...taH], row(taH, { ...sys(), test_id: testId, employee_id: ctx.emp1Id, branch_id: ctx.cn1, open_at: openIso, close_at: closeIso, assigned_by: 'hr', status: 'ASSIGNED', max_attempts: 3, attempts_used: 0, best_score_percent: 0, passed: false, note: 'Bài thi bắt buộc trước khi chuyển chính thức' })]);
 
   const lrH = SPREADSHEETS.SCHEDULE.tabs.LEAVE_REQUESTS;
   gw.seed(MEMORY_IDS.SCHEDULE, 'LEAVE_REQUESTS', [[...lrH], row(lrH, { ...sys(), request_code: 'OFF-0001', employee_id: ctx.emp1Id, branch_id: ctx.cn1, leave_date: '2026-10-26', kind: 'PROBATION_OFF', shift_code: 'CA_SANG', reason: 'Nghỉ định kỳ trong chu kỳ thử việc 12 ngày', status: 'PENDING', employee_stage: 'PROBATION', schedule_week_id: 'WK-2026-10', assignment_id: '', quota_cycle_used: 1, quota_cycle_limit: 5, staffing_after_leave: 0, min_staff_required: 1, submitted_at: now, store_reviewed_by: '', store_reviewed_at: '', decided_by: '', decision_reason: '', decided_at: '' })]);

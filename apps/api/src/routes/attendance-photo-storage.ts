@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AttendanceAdjustment, AttendanceEvent } from '@umbm/shared';
 import type { AppContext } from '../context.js';
-import { dayjs } from '../lib/time.js';
+import { todayLocal, vnNow } from '../lib/time.js';
 import { tolerantWrite } from '../services/background-write.js';
 import { findPartitionAwareRecord } from '../services/partition-write-router.js';
 
@@ -13,8 +13,10 @@ function getLocalPhotosDir(ctx: AppContext): string {
   return dir;
 }
 const sanitizeFileId = (fileId: string) => fileId.replace(/[^a-zA-Z0-9_-]/g, '');
-const MAX_PHOTO_RAM_CACHE = 100;
+const MAX_PHOTO_RAM_CACHE = 100, MAX_PHOTO_ALIAS_CACHE = 500;
 const photoRamCache = new Map<string, Buffer>(), localToDrivePhotoAlias = new Map<string, string>();
+const putPhotoAlias = (k: string, v: string) => { localToDrivePhotoAlias.delete(k); if (localToDrivePhotoAlias.size >= MAX_PHOTO_ALIAS_CACHE) { const old = localToDrivePhotoAlias.keys().next().value; if (old) localToDrivePhotoAlias.delete(old); } localToDrivePhotoAlias.set(k, v); };
+export const resolveLocalPhotoDriveAlias = (fileId: string): string | undefined => localToDrivePhotoAlias.get(fileId);
 const driveUploadQueue: Array<() => Promise<void>> = [];
 let driveUploadsInFlight = 0, migratingPhotos = false;
 const lastLegacyMigrateAt = new WeakMap<AppContext, number>();
@@ -35,7 +37,7 @@ export async function flushCoalescedPhotoPatches(ctx: AppContext): Promise<void>
     const entries = [...b.events.entries()]; b.events.clear();
     const activeItems = entries.flatMap(([id, fid]) => { const c = ctx.db.attendanceEvents.get(id); return c ? [{ id, expectedVersion: c.version, patch: { photo_drive_file_id: fid } }] : []; });
     if (activeItems.length > 0) {
-      const ok = await tolerantWrite(() => ctx.db.attendanceEvents.batchUpdate(activeItems, 'system-drive-sync'));
+      const ok = await tolerantWrite(() => ctx.db.attendanceEvents.batchUpdate(activeItems, 'system-drive-sync', { skipLiveRead: true }));
       if (!ok) for (const [id, fid] of entries) await tolerantWrite(async () => { const c = ctx.db.attendanceEvents.get(id); if (c) await ctx.db.attendanceEvents.update(id, c.version, { photo_drive_file_id: fid }, 'system-drive-sync'); });
     }
     for (const [id, fid] of entries) {
@@ -50,7 +52,7 @@ export async function flushCoalescedPhotoPatches(ctx: AppContext): Promise<void>
     const entries = [...b.adjustments.entries()]; b.adjustments.clear();
     const activeItems = entries.flatMap(([id, fid]) => { const c = ctx.db.attendanceAdjustments.get(id); return c ? [{ id, expectedVersion: c.version, patch: { evidence_file_id: fid } }] : []; });
     if (activeItems.length > 0) {
-      const ok = await tolerantWrite(() => ctx.db.attendanceAdjustments.batchUpdate(activeItems, 'system-drive-sync'));
+      const ok = await tolerantWrite(() => ctx.db.attendanceAdjustments.batchUpdate(activeItems, 'system-drive-sync', { skipLiveRead: true }));
       if (!ok) for (const [id, fid] of entries) await tolerantWrite(async () => { const c = ctx.db.attendanceAdjustments.get(id); if (c) await ctx.db.attendanceAdjustments.update(id, c.version, { evidence_file_id: fid }, 'system-drive-sync'); });
     }
     for (const [id, fid] of entries) {
@@ -112,7 +114,7 @@ export function buildShiftFolderName(shiftLabel: string | undefined, shiftCode: 
 }
 
 export function buildAttendanceFolderSegments(workDate: string, shiftFolder: string): string[] {
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : dayjs().format('YYYY-MM-DD');
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : todayLocal();
   return [day.slice(0, 7), day, shiftFolder];
 }
 
@@ -135,9 +137,9 @@ export async function persistAttendancePhoto(
 
   const ext = mimeType.includes('png') ? 'png' : 'jpg';
   const safeCode = (params.employeeCode || 'NV').replace(/[^a-zA-Z0-9_-]/g, '');
-  const workDate = params.workDate || dayjs().format('YYYY-MM-DD');
+  const workDate = params.workDate || todayLocal();
   const folderSegments = buildAttendanceFolderSegments(workDate, params.shiftFolder || 'Ca lam viec');
-  const fileName = `${safeCode}_${params.checkType}_${workDate}_${dayjs().format('HHmmss')}_${Date.now() % 100000}.${ext}`;
+  const fileName = `${safeCode}_${params.checkType}_${workDate}_${vnNow().format('HHmmss')}_${Date.now() % 100000}.${ext}`;
   const localId = `local_${Date.now()}_${sha256.slice(-6)}`;
   savePhotoLocally(ctx, localId, buffer);
 
@@ -164,9 +166,10 @@ export async function persistAttendancePhoto(
     sha256,
     syncDrive: (onDriveFileId) => {
       enqueueDriveUpload(async () => {
-        const uploaded = await ctx.google.uploadAttendancePhoto!(uploadArgs);
+        let uploaded: { fileId: string };
+        try { uploaded = await ctx.google.uploadAttendancePhoto!(uploadArgs); } catch { await new Promise((r) => setTimeout(r, 2000)); uploaded = await ctx.google.uploadAttendancePhoto!(uploadArgs); }
         if (uploaded.fileId) {
-          localToDrivePhotoAlias.set(localId, uploaded.fileId);
+          putPhotoAlias(localId, uploaded.fileId);
           savePhotoLocally(ctx, uploaded.fileId, buffer);
           await tolerantWrite(() => onDriveFileId(uploaded.fileId));
         }

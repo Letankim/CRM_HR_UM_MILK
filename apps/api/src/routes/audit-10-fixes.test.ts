@@ -28,7 +28,7 @@ describe('Audit 10 Business Fixes (MKT, HR, Schedules, Staffing, Attendance 3h G
     // Delete m1 WITHOUT cascade -> anc1 stays, mediaAttachments becomes [], file endpoint returns 404
     const delM1 = await app.inject({ method: 'DELETE', url: `/api/mkt/media/${m1.id}`, headers, payload: { version: m1.version, delete_related: false } });
     expect(delM1.statusCode).toBe(200);
-    const fileRes = await app.inject({ method: 'GET', url: `/api/mkt/media/files/${m1.id}` });
+    const fileRes = await app.inject({ method: 'GET', url: `/api/mkt/media/files/${m1.id}`, headers });
     expect(fileRes.statusCode).toBe(404);
 
     const commsAfterM1 = (await app.inject({ method: 'GET', url: '/api/announcements', headers })).json().data;

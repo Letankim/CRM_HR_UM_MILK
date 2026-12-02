@@ -19,10 +19,9 @@ import { findPartitionAwareRecord, getPartitionStore, insertPartitionAwareRecord
 import { emitScheduleRealtime, resolveEmployeeBranchId } from './account-employee-sync.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
 import { auditOutOfWeekSwaps, enrichSwapKindLabel, registerShiftSwapAllowanceRoute, resolveSwapAllowance, zDecideSwapBody } from './shift-swap-helpers.js';
+import { assertCanCreateDispatchSwap, assertNotSelfSwapDecision, resolveSwapClaimReceiver } from './shift-swap-guards.js';
 import { executeHrDispatchClaim, executeHrSupportDispatch, revertSwapSchedule } from '../services/shift-swap-audit.service.js';
-import { sweepExpiredShiftSwaps } from '../services/shift-swap-sweep.service.js';
-
-const zCreateSwapBody = z.object({
+import { sweepExpiredShiftSwaps } from '../services/shift-swap-sweep.service.js'; const zCreateSwapBody = z.object({
   kind: z.enum(['SWAP', 'GIVE', 'HR_DISPATCH', 'HR_SUPPORT'], { errorMap: () => ({ message: 'Loại yêu cầu phải là Đổi ca 2 chiều, Nhường ca, Điều phối khẩn cấp hoặc Hỗ trợ liên chi nhánh' }) }).default('GIVE'),
   requester_id: z.string().trim().optional().default(''), peer_id: z.string().trim().optional().default(''), from_assignment_id: z.string().trim().optional().default(''),
   to_assignment_id: z.string().trim().optional().default(''), branch_id: z.string().trim().optional().default(''), target_branch_id: z.string().trim().optional().default(''),
@@ -73,6 +72,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       const workDate = body.work_date || from?.work_date || '';
       if (workDate) { assertDispatchDateInRange(ctx, workDate, body.shift_code || from?.shift_code); assertDateNotLockedByPayroll(ctx.db, workDate, 'điều phối hỗ trợ ca'); }
       if (!body.target_branch_id) throw Errors.fieldValidation('target_branch_id', 'REQUIRED_FIELD', 'Vui lòng chọn chi nhánh tiếp nhận hỗ trợ', '');
+      assertCanCreateDispatchSwap(request, 'HR_SUPPORT', [from?.branch_id, body.target_branch_id]);
       const created = await executeHrSupportDispatch(ctx, { fromAssignmentId: from?.id, targetBranchId: body.target_branch_id, workDate: body.work_date || undefined, shiftCode: body.shift_code || undefined, reason: body.reason, requesterId: body.requester_id || from?.employee_id }, actor.id);
       return reply.code(201), sendSuccess(request, 'Đã tạo phiếu điều động hỗ trợ liên chi nhánh và tự động tạo ca tại chi nhánh đích', enrichSwapKindLabel(ctx, created));
     }
@@ -81,7 +81,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       const workDate = from?.work_date || body.work_date || '', shiftCode = from?.shift_code || body.shift_code || '';
       if (!branchId) throw Errors.fieldValidation('branch_id', 'REQUIRED_FIELD', 'Vui lòng chọn chi nhánh cần điều phối khẩn cấp', '');
       if (!workDate || !shiftCode) throw Errors.fieldValidation(!workDate ? 'work_date' : 'shift_code', 'REQUIRED_FIELD', !workDate ? 'Vui lòng chọn ngày làm việc cần điều phối' : 'Vui lòng chọn khung ca cần điều phối', '');
-      assertDispatchDateInRange(ctx, workDate, shiftCode); assertBranchAccess(request, branchId); assertDateNotLockedByPayroll(ctx.db, workDate, 'điều phối ca');
+      assertDispatchDateInRange(ctx, workDate, shiftCode); assertCanCreateDispatchSwap(request, 'HR_DISPATCH', [branchId]); assertDateNotLockedByPayroll(ctx.db, workDate, 'điều phối ca');
       const requester = (body.requester_id || from?.employee_id) ? findEmp(ctx, body.requester_id || from!.employee_id) : undefined;
       const targetMonth = resolveTargetMonthForRecord(ctx.db, 'SHIFT_SWAPS', { from_work_date: workDate, from_assignment_id: from?.id ?? '' }, workDate);
       const swStore = await getPartitionStore<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', targetMonth, actor.id);
@@ -133,8 +133,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     const ver = body.version ?? before.version;
 
     if (before.kind === 'HR_DISPATCH' || before.kind === 'HR_SUPPORT') {
-      const receiver = (body.peer_id ? findEmp(ctx, body.peer_id) : undefined) ?? findLinkedEmployeeForUser(actor, ctx) ?? (before.peer_id ? findEmp(ctx, before.peer_id) : undefined);
-      if (!receiver) throw Errors.badRequest('Không xác định được nhân sự nhận ca điều phối');
+      const receiver = resolveSwapClaimReceiver(ctx, request, before, body.peer_id);
       if (!body.accept) {
         if (before.kind === 'HR_DISPATCH' && !before.peer_id) return sendSuccess(request, 'Đã bỏ qua lệnh điều phối (lệnh vẫn mở cho đồng nghiệp khác trong chi nhánh)', enrichSwapKindLabel(ctx, before));
         const declined = await found.store.update(id, ver, { status: 'PEER_DECLINED', peer_responded_at: nowIso(), peer_note: body.peer_note }, actor.id);
@@ -179,6 +178,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     const { id } = request.params as { id: string }, body = zDecideSwapBody.parse(request.body), found = await findPartitionAwareRecord<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', id), before = found?.record;
     if (!found || !before) throw Errors.notFound('Yêu cầu nhường ca', id);
     assertBranchAccess(request, resolveEmployeeBranchId(ctx, before.requester_id, before.branch_id));
+    assertNotSelfSwapDecision(ctx, request, before);
     assertDateNotLockedByPayroll(ctx.db, before.from_work_date, 'duyệt nhường ca');
     if (before.status !== 'PEER_ACCEPTED') throw Errors.badRequest('Chỉ duyệt các yêu cầu nhường ca vượt 2 ca/ngày đã được người nhận đồng ý');
     if (body.decision === 'APPROVED' && (before.kind === 'SWAP' || before.kind === 'GIVE')) { const pair = await loadPair(before); evaluateSwapRequest(ctx, { kind: before.kind, ...pair, hrOverride: true }); }
@@ -210,7 +210,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     return sendSuccess(request, cancelMsg, enrichSwapKindLabel(ctx, updated));
   });
 
-  app.post('/api/admin/shift-swaps/audit-out-of-week', { preHandler: requireAuth() }, async (request) => {
+  app.post('/api/admin/shift-swaps/audit-out-of-week', { preHandler: requirePermission('swap.approve', 'schedule.publish', 'system.config') }, async (request) => {
     const exp = await sweepExpiredShiftSwaps(ctx, request.auth!.user.id), res = await auditOutOfWeekSwaps(ctx, request.auth!.user.id);
     return sendSuccess(request, `Đã rà soát tự động: đóng ${exp.expiredCount} phiếu quá hạn, hủy ${res.cancelledCount} phiếu lệch tuần`, { ...res, expiredCount: exp.expiredCount });
   });

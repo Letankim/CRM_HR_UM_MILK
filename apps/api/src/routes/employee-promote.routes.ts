@@ -4,16 +4,18 @@ import type { Employee, User } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { dayjs } from '../lib/time.js';
+import { todayLocal } from '../lib/time.js';
 import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
 import { queuePromotionOfficialEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { buildPromoteSchedulePreview, createPromoteOfficialShifts } from '../services/employee-promote-planner.service.js';
 import { preloadEmployeePartitionStores } from '../services/partition-write-router.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
+import { assertShiftNotInPast } from '../services/schedule-rules.js';
+import { findBranchShiftTemplate } from './account-employee-sync.js';
 import { cleanupProbationShiftsAfterOfficial } from './employee-contracts.routes.js';
 import { buildEmployeeDossierSummary } from './employee-dossier-summary.js';
-import { mapEmployeeRecord } from './employee-mapper.js';
+import { mapEmployeeRecord, maskEmployeeForPerms } from './employee-mapper.js';
 
 export const zPromoteOfficialBody = z.object({
   version: z.coerce.number().int().min(1),
@@ -37,7 +39,7 @@ export function registerEmployeePromoteRoutes(app: FastifyInstance, ctx: AppCont
     const query = (request.query ?? {}) as { official_from?: string };
     const officialFrom = query.official_from && /^\d{4}-\d{2}-\d{2}$/.test(query.official_from)
       ? query.official_from
-      : dayjs().format('YYYY-MM-DD');
+      : todayLocal();
     const preview = buildPromoteSchedulePreview(ctx, emp, officialFrom);
     return sendSuccess(request, `Lấy dữ liệu xem trước lịch làm việc khi lên chính thức cho ${emp.full_name}`, preview);
   });
@@ -51,9 +53,14 @@ export function registerEmployeePromoteRoutes(app: FastifyInstance, ctx: AppCont
     assertBranchAccess(request, before.branch_id);
     if (before.stage === 'OFFICIAL') throw Errors.badRequest('Nhân sự này đã ở giai đoạn Nhân viên chính thức');
 
-    const effectiveDate = body.official_from || dayjs().format('YYYY-MM-DD');
+    const effectiveDate = body.official_from || todayLocal();
     const actorId = request.auth!.user.id;
     const linkedUser = (before.user_id ? ctx.db.users.get(before.user_id) : undefined) ?? ctx.db.users.find((u) => u.employee_id === before.employee_code);
+    for (const item of body.create_shifts ?? []) {
+      const tpl = findBranchShiftTemplate(ctx, item.shift_code, before.branch_id);
+      assertShiftNotInPast(item.work_date, tpl?.start_time || '07:00', 'create_shifts');
+      if (item.work_date < effectiveDate) throw Errors.fieldValidation('create_shifts', 'OUT_OF_RANGE', `Ngày phân ca (${item.work_date}) không được trước ngày lên chính thức (${effectiveDate})`, item.work_date);
+    }
 
     let createdShiftCount = 0;
     const promoted = await ctx.reconciliation.executeSaga({
@@ -80,6 +87,12 @@ export function registerEmployeePromoteRoutes(app: FastifyInstance, ctx: AppCont
           name: 'SYNC_USER_ROLE_CHINH_THUC',
           run: async (s) => {
             if (s.prevUser && s.prevUser.role === 'THU_VIEC') await ctx.db.users.update(s.prevUser.id, s.prevUser.version, { role: 'CHINH_THUC' }, actorId);
+          },
+          compensate: async (s) => {
+            if (s.prevUser && s.prevUser.role === 'THU_VIEC') {
+              const curU = ctx.db.users.get(s.prevUser.id);
+              if (curU && curU.role === 'CHINH_THUC') await ctx.db.users.update(curU.id, curU.version, { role: s.prevUser.role }, actorId);
+            }
           },
         },
         {
@@ -116,6 +129,6 @@ export function registerEmployeePromoteRoutes(app: FastifyInstance, ctx: AppCont
     });
 
     const shiftMsg = createdShiftCount > 0 ? ` và đã bổ sung ${createdShiftCount} ca làm việc chính thức trong tuần` : '';
-    return sendSuccess(request, `Đã chuyển chính thức cho nhân sự ${promoted.full_name} (${promoted.employee_code}) từ ngày ${effectiveDate}${shiftMsg}`, mapEmployeeRecord(promoted, ctx));
+    return sendSuccess(request, `Đã chuyển chính thức cho nhân sự ${promoted.full_name} (${promoted.employee_code}) từ ngày ${effectiveDate}${shiftMsg}`, maskEmployeeForPerms(mapEmployeeRecord(promoted, ctx), request.auth!.permissions));
   });
 }

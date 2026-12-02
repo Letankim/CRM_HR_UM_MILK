@@ -1,7 +1,7 @@
 import { DEFAULT_SHIFT_LABELS, isEmployeeRole, ROLE_LABELS, STAFF_GROUP_LABELS, SYSTEM_CONFIG, type Candidate, type Employee, type Interview, type PayPeriod, type Payslip, type ShiftSwap, type StaffGroup } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { SocketEvents } from '../realtime/realtime.js';
-import { resolveRolePortalPath, resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
+import { resolveFinanceMailbox, resolveRolePortalPath, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { tolerantWrite } from './background-write.js';
 import { isSyntheticDemoEmail } from './email.service.js';
 import { resolveManagerReviewRecipients, resolveStrictEmployeeContact, type StrictEmployeeContact } from './workflow-email-dispatcher.js';
@@ -175,19 +175,19 @@ export function queueTestAssignedEmail(ctx: AppContext, params: { empId: string;
 
 export function queuePayslipPublishedEmails(ctx: AppContext, period: PayPeriod, slips: Payslip[], opts?: { actorEmail?: string; isPaid?: boolean; force?: boolean }): number {
   let queued = 0;
-  const isPaid = Boolean(opts?.isPaid), hrMailbox = resolveSystemHrMailbox(ctx), sentTo = new Set<string>(), origin = webOrigin(ctx);
+  const isPaid = Boolean(opts?.isPaid), financeMailbox = resolveFinanceMailbox(ctx), sentTo = new Set<string>(), origin = webOrigin(ctx);
   for (const slip of slips) {
     const contact = resolveStrictEmployeeContact(ctx, slip.employee_id || slip.employee_code);
     const empName = contact?.name || slip.full_name || 'Nhân sự Ụm Bò Milk';
     const hasPersonal = Boolean(contact?.personalEmail);
-    const to = hasPersonal ? contact!.personalEmail : hrMailbox;
+    const to = hasPersonal ? contact!.personalEmail : financeMailbox;
     if (!to) continue;
     sentTo.add(to);
     const refCode = isPaid ? `${slip.payslip_code}-PAID` : slip.payslip_code;
     const dedupeKey = `${isPaid ? 'payslip_paid' : 'payslip_pub'}:${slip.id}:r${slip.revision}${opts?.force ? `:t${Date.now()}` : ''}`;
     ctx.email.enqueue({
       to, template: 'PAYSLIP_PUBLISHED',
-      recipientName: hasPersonal ? empName : `Bộ phận Kế toán & Nhân sự (Lưu trữ phiếu lương ${empName})`,
+      recipientName: hasPersonal ? empName : `Bộ phận Kế toán (Lưu trữ phiếu lương ${empName})`,
       referenceCode: refCode,
       ...(isPaid ? { subject: `${SYSTEM_CONFIG.emailSubjectPrefix} Xác nhận đã thanh toán lương kỳ ${period.name} (${slip.payslip_code})` } : {}),
       summary: hasPersonal
@@ -199,10 +199,10 @@ export function queuePayslipPublishedEmails(ctx: AppContext, period: PayPeriod, 
     }, { dedupeKey });
     queued += 1;
   }
-  if (slips.length > 0 && hrMailbox && !sentTo.has(hrMailbox)) {
+  if (slips.length > 0 && financeMailbox && !sentTo.has(financeMailbox)) {
     const sumRef = `PL-${period.period_code}-${isPaid ? 'PAID-SUM' : 'PUB-SUM'}`, totalNet = slips.reduce((s, x) => s + Number(x.net_vnd || 0), 0);
     ctx.email.enqueue({
-      to: hrMailbox, template: 'PAYSLIP_PUBLISHED', recipientName: 'Bộ phận Kế toán & Nhân sự', referenceCode: sumRef,
+      to: financeMailbox, template: 'PAYSLIP_PUBLISHED', recipientName: 'Bộ phận Kế toán', referenceCode: sumRef,
       subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${isPaid ? 'Xác nhận chi trả lương kỳ' : 'Tổng hợp phát hành phiếu lương kỳ'} ${period.name} (${slips.length} nhân sự)`,
       summary: `Kỳ lương "${period.name}" (${period.from_date} đến ${period.to_date}) đã ${isPaid ? 'được xác nhận thanh toán' : 'phát hành phiếu lương chính thức'} cho ${slips.length} nhân sự.`,
       metadata: [{ label: 'Kỳ lương', value: `${period.name} (${period.period_code})` }, { label: 'Số phiếu lương', value: `${slips.length} nhân sự` }, { label: 'Tổng thực lĩnh (NET)', value: `${totalNet.toLocaleString('vi-VN')} đ` }],

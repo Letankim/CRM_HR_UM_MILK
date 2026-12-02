@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { mondayOfWeek, type OfficeWorkdayMode } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { sendSuccess } from '../lib/response.js';
+import { todayLocal } from '../lib/time.js';
 import { auditContext, requirePermission } from '../plugins/auth-context.js';
 import { executePublishOfficeShifts, planOfficeShiftsForWeek } from '../services/office-schedule-planner.service.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
@@ -25,7 +26,7 @@ export async function officeScheduleRoutes(app: FastifyInstance, ctx: AppContext
 
   app.get('/api/admin/schedule-planner/office-shifts', { preHandler: perm }, async (request) => {
     const q = zOfficeQuery.parse(request.query ?? {});
-    const weekStart = q.week_start ? mondayOfWeek(q.week_start) : mondayOfWeek(new Date().toISOString().slice(0, 10));
+    const weekStart = q.week_start ? mondayOfWeek(q.week_start) : mondayOfWeek(todayLocal());
     const preview = await planOfficeShiftsForWeek(ctx, { weekStart, branchId: q.branch_id, mode: q.mode as OfficeWorkdayMode | undefined });
     return sendSuccess(request, `Xem trước lịch ca làm việc khối Văn phòng tuần ${preview.weekStart} thành công`, preview);
   });

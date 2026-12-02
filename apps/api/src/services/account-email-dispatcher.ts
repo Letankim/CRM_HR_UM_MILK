@@ -50,45 +50,39 @@ export function resolveSystemHrMailbox(ctx: AppContext): string {
   for (const u of ctx.db.users.all()) {
     if (u.status === 'ACTIVE' && u.role === 'ADMIN' && u.email && !isSyntheticDemoEmail(u.email)) return u.email.trim().toLowerCase();
   }
-  return '3do.service.veo@gmail.com';
+  return '';
 }
 
-export function resolveFallbackRealEmail(ctx: AppContext): string {
-  return resolveSystemHrMailbox(ctx);
+/** Hộp thư dành riêng cho Kế toán / Quản trị khi xử lý phiếu lương & đối soát tài chính (tuyệt đối không gửi nhầm HR). */
+export function resolveFinanceMailbox(ctx: AppContext): string {
+  for (const u of ctx.db.users.all()) {
+    if (u.status === 'ACTIVE' && u.role === 'FINANCE' && u.email && !isSyntheticDemoEmail(u.email)) return u.email.trim().toLowerCase();
+  }
+  if (ctx.env.EMAIL_FROM_ADDRESS && !isSyntheticDemoEmail(ctx.env.EMAIL_FROM_ADDRESS)) {
+    return ctx.env.EMAIL_FROM_ADDRESS.trim().toLowerCase();
+  }
+  for (const u of ctx.db.users.all()) {
+    if (u.status === 'ACTIVE' && u.role === 'ADMIN' && u.email && !isSyntheticDemoEmail(u.email)) return u.email.trim().toLowerCase();
+  }
+  return '';
 }
+
+export function resolveFallbackRealEmail(ctx: AppContext): string { return resolveSystemHrMailbox(ctx); }
 
 /** Chỉ trả về email thật cá nhân của chính tài khoản đó (hoặc rỗng '' nếu chưa cấu hình — tuyệt đối không mượn email người khác). */
 export function resolveUserPersonalRealEmail(ctx: AppContext, user: User): string {
   if (user.email && !isSyntheticDemoEmail(user.email)) return user.email.trim().toLowerCase();
   const emp = findLinkedEmployeeForUser(user, ctx);
-  if (emp?.email && !isSyntheticDemoEmail(emp.email)) return emp.email.trim().toLowerCase();
-  return '';
+  return emp?.email && !isSyntheticDemoEmail(emp.email) ? emp.email.trim().toLowerCase() : '';
 }
 
-export function resolveRealAccountEmail(ctx: AppContext, user: User): string {
-  return resolveUserPersonalRealEmail(ctx, user) || resolveSystemHrMailbox(ctx);
-}
+export function resolveRealAccountEmail(ctx: AppContext, user: User): string { return resolveUserPersonalRealEmail(ctx, user) || resolveSystemHrMailbox(ctx); }
 
-export interface QueuedAccountEmailResult {
-  emailQueued: boolean;
-  queuedToEmail: string | null;
-}
+export interface QueuedAccountEmailResult { emailQueued: boolean; queuedToEmail: string | null; }
 
 function enqueueAccountOrAuditEmail(
-  ctx: AppContext,
-  user: User,
-  params: {
-    template: 'ACCOUNT_ACTIVATED' | 'ACCOUNT_REVOKED';
-    ref: string;
-    subject?: string;
-    personalSummary: string;
-    auditSummary: string;
-    metadata: { label: string; value: string }[];
-    personalMetadata?: { label: string; value: string }[];
-    personalActionLabel?: string;
-    personalTarget?: PortalLinkTarget;
-    dedupeKey: string;
-  },
+  ctx: AppContext, user: User,
+  params: { template: 'ACCOUNT_ACTIVATED' | 'ACCOUNT_REVOKED'; ref: string; subject?: string; personalSummary: string; auditSummary: string; metadata: { label: string; value: string }[]; personalMetadata?: { label: string; value: string }[]; personalActionLabel?: string; personalTarget?: PortalLinkTarget; dedupeKey: string; },
 ): QueuedAccountEmailResult {
   const personalEmail = resolveUserPersonalRealEmail(ctx, user);
   const origin = webOrigin(ctx);

@@ -58,7 +58,7 @@ export function parsePostgresConfig(raw: string, poolMaxOverride?: number): Post
     const user = kv.get('username') || kv.get('user id') || kv.get('uid') || kv.get('user') || 'postgres';
     const password = kv.get('password') || kv.get('pwd') || '';
     const sslMode = (kv.get('ssl mode') || kv.get('sslmode') || '').toLowerCase();
-    const needSsl = sslMode === 'require' || (!isLocal && sslMode !== 'disable' && sslMode !== '');
+    const needSsl = sslMode === 'require' || (!isLocal && sslMode !== 'disable');
     return {
       host,
       port,
@@ -144,6 +144,7 @@ export async function ensurePostgresSchema(pool: pg.Pool): Promise<void> {
   const ddlStatements: string[] = [];
   for (const desc of getAllPgTableDescriptors()) {
     const colDefs = desc.columns.map((c) => `"${c}" TEXT NOT NULL DEFAULT ''`).join(',\n      ');
+    const alterCols = desc.columns.map((c) => `ALTER TABLE public.${desc.pgTableName} ADD COLUMN IF NOT EXISTS "${c}" TEXT NOT NULL DEFAULT '';`).join('\n      ');
     ddlStatements.push(`
       CREATE TABLE IF NOT EXISTS public.${desc.pgTableName} (
         ${colDefs},
@@ -155,6 +156,7 @@ export async function ensurePostgresSchema(pool: pg.Pool): Promise<void> {
         _updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (_spreadsheet_id, _tab_name, _row_index)
       );
+      ${alterCols}
       ALTER TABLE public.${desc.pgTableName} DROP CONSTRAINT IF EXISTS ${desc.pgTableName}_record_uniq;
       CREATE INDEX IF NOT EXISTS idx_${desc.pgTableName}_sheet_id
         ON public.${desc.pgTableName} (_spreadsheet_id, _tab_name, "id");

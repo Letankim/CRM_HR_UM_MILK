@@ -1,4 +1,5 @@
 import type { AppContext } from '../context.js';
+import { readBoundedResponseBuffer, safeFetchExternal } from '../lib/safe-fetch.js';
 import { formatMediaSize, resolveMediaMimeLabel } from './comms-media-helper.js';
 import {
   detectBufferMimeType,
@@ -6,6 +7,7 @@ import {
   guessMimeByExtension,
   readMediaCache,
   readMediaMetaCache,
+  registerProbedMediaKey,
   resolveUploadExtension,
   saveMediaCache,
   saveMediaMetaCache,
@@ -80,7 +82,7 @@ export async function probeMktMediaSource(ctx: AppContext, rawInput: string): Pr
 
     if (canQueryPublicDrive && (!fileName || sizeBytes <= 0)) {
       try {
-        const headRes = await fetch(directDownloadUrl, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(5_000) });
+        const headRes = await safeFetchExternal(directDownloadUrl, { method: 'HEAD', timeoutMs: 5_000 });
         const ct = headRes.headers.get('content-type') || '';
         const dispName = parseContentDispositionName(headRes.headers.get('content-disposition'));
         if (dispName && !fileName) fileName = dispName;
@@ -95,9 +97,9 @@ export async function probeMktMediaSource(ctx: AppContext, rawInput: string): Pr
 
     if (canQueryPublicDrive && !fileName) {
       try {
-        const viewRes = await fetch(`https://drive.google.com/file/d/${encodeURIComponent(driveId)}/view`, { redirect: 'follow', signal: AbortSignal.timeout(5_000) });
+        const viewRes = await safeFetchExternal(`https://drive.google.com/file/d/${encodeURIComponent(driveId)}/view`, { timeoutMs: 5_000 });
         if (viewRes.ok) {
-          const html = await viewRes.text();
+          const html = (await readBoundedResponseBuffer(viewRes, 512 * 1024)).toString('utf8');
           const ogMatch = html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i);
           if (ogMatch?.[1]) {
             fileName = decodeHtmlAttr(ogMatch[1]);
@@ -118,16 +120,16 @@ export async function probeMktMediaSource(ctx: AppContext, rawInput: string): Pr
     }
     if (!buf && shouldPrewarmBytes && canQueryPublicDrive) {
       try {
-        const res = await fetch(directDownloadUrl, { redirect: 'follow', signal: AbortSignal.timeout(9_000) });
+        const res = await safeFetchExternal(directDownloadUrl, { timeoutMs: 9_000 });
         const ct = res.headers.get('content-type') || '';
         const dispName = parseContentDispositionName(res.headers.get('content-disposition'));
         if (dispName && !fileName) fileName = dispName;
         if (res.ok && !ct.includes('text/html')) {
-          const downloaded = Buffer.from(await res.arrayBuffer());
+          const downloaded = await readBoundedResponseBuffer(res);
           if (downloaded.length > 0) {
             buf = downloaded;
             if (!declaredMime) declaredMime = ct;
-            if (buf.length <= 20 * 1024 * 1024) saveMediaCache(ctx, cacheKey, buf);
+            saveMediaCache(ctx, cacheKey, buf);
           }
         }
       } catch { /* fallback below */ }
@@ -140,16 +142,16 @@ export async function probeMktMediaSource(ctx: AppContext, rawInput: string): Pr
     } catch { /* ignore */ }
     if (!buf) {
       try {
-        const res = await fetch(raw, { redirect: 'follow', signal: AbortSignal.timeout(8_000) });
+        const res = await safeFetchExternal(raw, { timeoutMs: 8_000 });
         const ct = res.headers.get('content-type') || '';
         const dispName = parseContentDispositionName(res.headers.get('content-disposition'));
         if (dispName) fileName = dispName;
         if (res.ok && !ct.includes('text/html')) {
-          const downloaded = Buffer.from(await res.arrayBuffer());
+          const downloaded = await readBoundedResponseBuffer(res);
           if (downloaded.length > 0) {
             buf = downloaded;
             declaredMime = ct;
-            if (buf.length <= 20 * 1024 * 1024) saveMediaCache(ctx, cacheKey, buf);
+            saveMediaCache(ctx, cacheKey, buf);
           } else {
             sizeBytes = Number(res.headers.get('content-length') || 0);
           }
@@ -176,6 +178,7 @@ export async function probeMktMediaSource(ctx: AppContext, rawInput: string): Pr
 
   const isImage = mimeType.startsWith('image/');
   const previewTarget = driveId ?? cacheKey;
+  if (reachable && previewTarget) registerProbedMediaKey(previewTarget);
   const previewUrl = reachable && isImage && previewTarget ? `/api/mkt/media/files/${encodeURIComponent(previewTarget)}` : '';
 
   return {

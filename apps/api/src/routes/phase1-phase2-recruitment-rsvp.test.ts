@@ -41,10 +41,10 @@ describe('Giai đoạn 1 & 2: 6 Điểm GPS, 3 Ca Chuẩn, Xoay PIN, Google Form
     const empHeaders = { ...web, cookie };
     const change1 = await t.app.inject({ method: 'POST', url: '/api/auth/change-pin', headers: empHeaders, payload: { current_pin: '111222', new_pin: '333444', confirm_pin: '333444' } });
     expect(change1.statusCode).toBe(200);
-    const change2 = await t.app.inject({ method: 'POST', url: '/api/auth/change-pin', headers: empHeaders, payload: { current_pin: '333444', new_pin: '555666', confirm_pin: '555666' } });
+    const change2 = await t.app.inject({ method: 'POST', url: '/api/auth/change-pin', headers: { ...web, cookie: (change1.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') || cookie }, payload: { current_pin: '333444', new_pin: '555666', confirm_pin: '555666' } });
     expect(change2.statusCode).toBe(200);
 
-    const reuseOld = await t.app.inject({ method: 'POST', url: '/api/auth/change-pin', headers: empHeaders, payload: { current_pin: '555666', new_pin: '111222', confirm_pin: '111222' } });
+    const reuseOld = await t.app.inject({ method: 'POST', url: '/api/auth/change-pin', headers: { ...web, cookie: (change2.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') || cookie }, payload: { current_pin: '555666', new_pin: '111222', confirm_pin: '111222' } });
     expect(reuseOld.statusCode).toBe(400);
     expect(reuseOld.json().errors.details[0].message).toContain('Mã PIN mới không được trùng với các mã PIN bạn đã từng sử dụng trước đây');
     expect(parsePinHistory(t.db.users.get(uid)!.pin_history_json)).toHaveLength(2);

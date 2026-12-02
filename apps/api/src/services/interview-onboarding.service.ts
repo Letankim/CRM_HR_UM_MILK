@@ -1,7 +1,8 @@
 import {
-  addDaysYmd, formatUbmEmployeeCode, normalizePhone, parseEmployeeCodeSeq,
+  addDaysYmd, formatUbmEmployeeCode, isEmployeeRole, normalizePhone, parseEmployeeCodeSeq,
   SYSTEM_CONFIG, type Candidate, type Employee, type Interview, type User,
 } from '@umbm/shared';
+import { Errors } from '../lib/errors.js';
 import { hashSecret } from '../auth/password.js';
 import type { AppContext } from '../context.js';
 import { DEMO_PIN } from '../data/memory-seed.js';
@@ -109,10 +110,12 @@ export function buildCandidateFormUpdate(
  * 3. Tạo tài khoản đăng nhập trên TAI_KHOAN_NHAN_VIEN (USERS) với trạng thái ACTIVE.
  * 4. Cấp mã PIN 6 số tạm thời và kích hoạt quy chế thử việc 12 ngày (7 công + 5 OFF).
  */
-export async function autoOnboardPassedCandidate(
-  ctx: AppContext,
-  params: { candidate: Candidate; interview: Interview; actorId: string; customPin?: string },
-): Promise<OnboardingResult> {
+const onboardingInFlight = new Set<string>();
+
+export async function autoOnboardPassedCandidate(ctx: AppContext, params: { candidate: Candidate; interview: Interview; actorId: string; customPin?: string }): Promise<OnboardingResult> {
+  if (onboardingInFlight.has(params.candidate.id)) throw Errors.conflict('Hồ sơ ứng viên này đang được tiếp nhận, vui lòng chờ giây lát');
+  onboardingInFlight.add(params.candidate.id);
+  try {
   const { candidate, interview, actorId } = params;
   const validPhone = normalizePhone(candidate.phone) ?? candidate.phone;
   const tempPin = params.customPin && /^\d{6}$/.test(params.customPin) ? params.customPin : DEMO_PIN;
@@ -152,6 +155,10 @@ export async function autoOnboardPassedCandidate(
   const existingUserByPhone = validPhone ? ctx.db.users.find((u) => normalizePhone(u.phone) === validPhone) : undefined;
   let userRecord: User;
   if (existingUserByPhone) {
+    const linkedOther = ctx.db.employees.find((e) => !e.is_deleted && (e.user_id === existingUserByPhone.id || (Boolean(existingUserByPhone.employee_id) && e.employee_code === existingUserByPhone.employee_id)));
+    if (!isEmployeeRole(existingUserByPhone.role) || linkedOther) {
+      throw Errors.conflict(`Số điện thoại ${validPhone} đã gắn với tài khoản đang hoạt động (${existingUserByPhone.username})`);
+    }
     userRecord = await ctx.db.users.update(existingUserByPhone.id, existingUserByPhone.version, {
       status: 'ACTIVE', employee_id: employeeCode, branch_scope: branchId,
       activated_by: actorId, activated_at: nowIso(),
@@ -203,12 +210,6 @@ export async function autoOnboardPassedCandidate(
     probation_hours_completed: 0, test_score_percent: 0, evaluation_summary: interview.comment || 'Đạt phỏng vấn Rubric 13 điểm', approved_by: actorId,
   }, actorId);
 
-  return {
-    alreadyOnboarded: false, employee_id: empRecord.id, employee_code: employeeCode,
-    user_id: userRecord.id, username: userRecord.username, user_status: 'ACTIVE', temporary_pin: tempPin,
-    probation_cycle_days: SYSTEM_CONFIG.defaults.probationCycleDays,
-    probation_work_days: SYSTEM_CONFIG.defaults.probationWorkDays,
-    probation_off_days: SYSTEM_CONFIG.defaults.probationOffDays,
-    probation_start: probationStart, probation_end: probationEnd,
-  };
+  return { alreadyOnboarded: false, employee_id: empRecord.id, employee_code: employeeCode, user_id: userRecord.id, username: userRecord.username, user_status: 'ACTIVE', temporary_pin: tempPin, probation_cycle_days: SYSTEM_CONFIG.defaults.probationCycleDays, probation_work_days: SYSTEM_CONFIG.defaults.probationWorkDays, probation_off_days: SYSTEM_CONFIG.defaults.probationOffDays, probation_start: probationStart, probation_end: probationEnd };
+  } finally { onboardingInFlight.delete(params.candidate.id); }
 }

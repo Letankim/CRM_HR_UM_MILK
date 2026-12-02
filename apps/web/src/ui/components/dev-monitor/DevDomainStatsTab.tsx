@@ -5,6 +5,7 @@ import { Button, Card, Col, Descriptions, Flex, Input, Row, Select, Space, Table
 import type { ColumnsType } from 'antd/es/table';
 import { DownloadOutlined, SearchOutlined, TableOutlined } from '@ant-design/icons';
 import { exportToExcel } from '@/lib/export-excel';
+import { vnTodayYmd } from '@/lib/vn-time';
 import { useDebouncedValue } from '@/lib/use-debounce';
 import type { DevStoreStat, DevSystemStatsResponse } from '@/lib/dev-monitor-api';
 
@@ -34,7 +35,7 @@ export function DevDomainStatsTab({ domain }: DevDomainStatsTabProps) {
 
   const handleExportExcel = () => {
     exportToExcel<DevStoreStat>({
-      fileName: `Bao_cao_Du_lieu_Nghiep_vu_${new Date().toISOString().slice(0, 10)}`,
+      fileName: `Bao_cao_Du_lieu_Nghiep_vu_${vnTodayYmd()}`,
       sheetTitle: 'THỐNG KÊ SỐ LƯỢNG DỮ LIỆU TOÀN HỆ THỐNG THEO BẢNG & PHÂN HỆ',
       subtitle: `Tổng bản ghi hoạt động: ${domain.totalActiveRows} | Bản ghi đã xóa mềm: ${domain.totalDeletedRows} | Tổng bảng: ${filteredStores.length}`,
       columns: [
@@ -46,7 +47,7 @@ export function DevDomainStatsTab({ domain }: DevDomainStatsTabProps) {
         { header: 'Bản ghi đã xóa mềm', key: 'deletedRows', align: 'right' },
         { header: 'Tổng dòng lưu trữ', key: 'totalRows', align: 'right' },
         { header: 'Dòng lỗi định dạng', key: 'invalidRows', align: 'right' },
-        { header: 'Cập nhật bộ nhớ lúc', render: (r) => (r.loadedAt ? new Date(r.loadedAt).toLocaleString('vi-VN') : '-') },
+        { header: 'Cập nhật bộ nhớ lúc', render: (r) => (r.loadedAt ? new Date(r.loadedAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : '-') },
       ],
       rows: filteredStores,
     });

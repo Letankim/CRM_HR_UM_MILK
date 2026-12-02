@@ -2,16 +2,19 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { isEmployeeRole, normalizePhone, PIN_REGEX, zLoginRequest } from '@umbm/shared';
 import type { AppContext } from '../context.js';
-import { toPublicUser } from '../auth/auth.service.js';
+import { isPinRotationRequiredInWindow, toPublicUser } from '../auth/auth.service.js';
 import { hashSecret, verifySecret } from '../auth/password.js';
 import { ACCESS_COOKIE, ACCESS_TTL_SECONDS, REFRESH_COOKIE, REFRESH_TTL_SECONDS, SESSION_MARKER_COOKIE, type TokenClaims } from '../auth/tokens.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { nowIso } from '../lib/time.js';
 import { auditContext, requireAuth } from '../plugins/auth-context.js';
+import { tolerantWrite } from '../services/background-write.js';
 import { resolveAvatarUrl } from '../services/employee-avatar.service.js';
 import { registerAuthProfileRoutes } from './auth-profile.routes.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
+
+export { isPinRotationRequiredInWindow };
 
 const zChangePasswordBody = z.object({
   current_secret: z.string().optional(),
@@ -29,25 +32,6 @@ export function parsePinHistory(raw?: string): string[] {
   } catch {
     return [];
   }
-}
-
-/** Kiểm tra đợt xoay mã PIN định kỳ từ ngày 01 đến ngày 05 hàng tháng hoặc quá hạn pinRotationDays. */
-export function isPinRotationRequiredInWindow(
-  user: { must_change_pin?: boolean; pin_changed_at?: string; activated_at?: string; created_at?: string },
-  pinRotationDays: number,
-  nowInput?: string | Date,
-): { required: boolean; inDay01To05Window: boolean; reason: 'FIRST_LOGIN' | 'RESET' | 'EXPIRED' | null } {
-  const now = nowInput ? dayjs(nowInput) : dayjs();
-  const inDay01To05Window = now.date() >= 1 && now.date() <= 5;
-  if (user.must_change_pin) return { required: true, inDay01To05Window, reason: user.pin_changed_at ? 'RESET' : 'FIRST_LOGIN' };
-  if (pinRotationDays <= 0) return { required: false, inDay01To05Window, reason: null };
-  const base = user.pin_changed_at || user.activated_at || user.created_at;
-  const expiredByDays = Boolean(base && now.diff(dayjs(base), 'day') >= pinRotationDays);
-  const changedThisMonth = Boolean(user.pin_changed_at && dayjs(user.pin_changed_at).format('YYYY-MM') === now.format('YYYY-MM'));
-  if (expiredByDays || (inDay01To05Window && !changedThisMonth)) {
-    return { required: true, inDay01To05Window, reason: 'EXPIRED' };
-  }
-  return { required: false, inDay01To05Window, reason: null };
 }
 
 export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -129,11 +113,10 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post('/api/auth/logout', async (request, reply) => {
     if (request.auth) {
-      await ctx.audit.record(auditContext(request), {
-        action: 'auth.logout',
-        entity: 'USERS',
-        entityId: request.auth.user.id,
-      });
+      const u = ctx.db.users.get(request.auth.user.id) ?? request.auth.user;
+      await tolerantWrite(() => ctx.db.users.update(u.id, u.version, { session_version: u.session_version + 1 }, u.id));
+      ctx.realtime()?.forceLogout(u.id, 'Bạn đã đăng xuất khỏi hệ thống');
+      await ctx.audit.record(auditContext(request), { action: 'auth.logout', entity: 'USERS', entityId: u.id });
     }
     clearSession(reply);
     return sendSuccess(request, 'Đăng xuất thành công', { ok: true });
@@ -149,7 +132,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
 
   registerAuthProfileRoutes(app, ctx, toResolvedPublicUser);
 
-  const handlePinOrPasswordChange = async (request: Parameters<typeof auditContext>[0]) => {
+  const handlePinOrPasswordChange = async (request: Parameters<typeof auditContext>[0], reply: FastifyReply) => {
     const user = request.auth!.user;
     const isEmp = isEmployeeRole(user.role);
     const raw = zChangePasswordBody.parse(request.body ?? {});
@@ -157,12 +140,12 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     const newSecret = raw.new_secret ?? raw.new_pin ?? '';
     const confirmSecret = raw.confirm_secret ?? raw.confirm_pin ?? newSecret;
     if (!currentSecret) throw Errors.fieldValidation('current_secret', 'REQUIRED_FIELD', 'Vui lòng nhập mật khẩu hoặc mã PIN hiện tại', '');
-    if (newSecret.length < 6) throw Errors.fieldValidation('new_secret', 'INVALID_FORMAT', 'Mật khẩu / Mã PIN mới tối thiểu 6 ký tự', '***');
+    if (newSecret.length < 6) throw Errors.fieldValidation('new_secret', 'INVALID_FORMAT', 'Mật khẩu / Mã PIN mới tối thiểu 6 ký tự', '******');
     if (newSecret !== confirmSecret) {
-      throw Errors.fieldValidation('confirm_secret', 'INVALID_VALUE', isEmp ? 'Mã PIN xác nhận không khớp với mã PIN mới' : 'Mật khẩu xác nhận không khớp với mật khẩu mới', '***');
+      throw Errors.fieldValidation('confirm_secret', 'INVALID_VALUE', isEmp ? 'Mã PIN xác nhận không khớp với mã PIN mới' : 'Mật khẩu xác nhận không khớp với mật khẩu mới', '******');
     }
     if (!(await verifySecret(user.password_hash, currentSecret))) {
-      throw Errors.fieldValidation('current_secret', 'INVALID_VALUE', isEmp ? 'Mã PIN hiện tại không chính xác' : 'Mật khẩu hiện tại không chính xác', '***');
+      throw Errors.fieldValidation('current_secret', 'INVALID_VALUE', isEmp ? 'Mã PIN hiện tại không chính xác' : 'Mật khẩu hiện tại không chính xác', '******');
     }
     if (isEmp && !PIN_REGEX.test(newSecret)) {
       throw Errors.fieldValidation('new_secret', 'INVALID_FORMAT', 'Mã PIN mới phải gồm đúng 6 chữ số', '******');
@@ -183,13 +166,15 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     const updated = await ctx.db.users.update(
       user.id,
       user.version,
-      { password_hash: nextHash, must_change_pin: false, pin_changed_at: nowIso(), pin_history_json: JSON.stringify(nextHistory) },
+      { password_hash: nextHash, must_change_pin: false, pin_changed_at: nowIso(), pin_history_json: JSON.stringify(nextHistory), session_version: user.session_version + 1 },
       user.id,
     );
+    await issueSession(reply, { sub: updated.id, role: updated.role, sv: updated.session_version, app: request.auth!.app });
     await ctx.audit.record(auditContext(request), { action: 'auth.password.change', entity: 'USERS', entityId: user.id });
     return sendSuccess(request, isEmp ? 'Đã đổi mã PIN bảo mật thành công' : 'Đã đổi mật khẩu bảo mật thành công', { ok: true, user: toResolvedPublicUser(updated) });
   };
 
-  app.put('/api/auth/password', { preHandler: requireAuth() }, handlePinOrPasswordChange);
-  app.post('/api/auth/change-pin', { preHandler: requireAuth() }, handlePinOrPasswordChange);
+  const changeSecretOpts = { preHandler: requireAuth(), config: { rateLimit: { max: ctx.env.NODE_ENV === 'test' ? 200 : 10, timeWindow: '1 minute' } } };
+  app.put('/api/auth/password', changeSecretOpts, handlePinOrPasswordChange);
+  app.post('/api/auth/change-pin', changeSecretOpts, handlePinOrPasswordChange);
 }

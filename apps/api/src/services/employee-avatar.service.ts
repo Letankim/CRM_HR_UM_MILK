@@ -10,6 +10,13 @@ const avatarRamCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 
 const sanitizeKey = (v: string) => v.replace(/[^a-zA-Z0-9._-]/g, '');
 
+function detectSafeAvatarMime(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
+}
+
 function getLocalAvatarDir(ctx: AppContext): string {
   const dir = join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'avatars');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
@@ -35,12 +42,7 @@ export function putAvatarCache(ctx: AppContext, key: string, buffer: Buffer, mim
 
 export async function loadAvatarBuffer(ctx: AppContext, fileId?: string | null): Promise<{ buffer: Buffer; mimeType: string } | null> {
   const raw = (fileId ?? '').trim();
-  if (!raw) return null;
-  if (raw.startsWith('data:image/')) {
-    const m = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (!m) return null;
-    return { buffer: Buffer.from(m[2]!, 'base64'), mimeType: m[1] as string };
-  }
+  if (!raw || /^(?:data:|https?:|drive:\/\/)/i.test(raw)) return null;
   const safe = sanitizeKey(raw);
   if (!safe) return null;
   const inRam = avatarRamCache.get(safe);
@@ -50,17 +52,18 @@ export async function loadAvatarBuffer(ctx: AppContext, fileId?: string | null):
   if (existsSync(diskPath)) {
     try {
       const buffer = readFileSync(diskPath);
-      avatarRamCache.set(safe, { buffer, mimeType: 'image/jpeg' });
-      return { buffer, mimeType: 'image/jpeg' };
+      const mimeType = detectSafeAvatarMime(buffer);
+      if (mimeType) { avatarRamCache.set(safe, { buffer, mimeType }); return { buffer, mimeType }; }
     } catch { /* fallback to Drive */ }
   }
 
   if (ctx.google.downloadDriveFile) {
     try {
       const driveBuf = await ctx.google.downloadDriveFile(raw);
-      if (driveBuf && driveBuf.length > 0) {
-        putAvatarCache(ctx, safe, driveBuf, 'image/jpeg');
-        return { buffer: driveBuf, mimeType: 'image/jpeg' };
+      const mimeType = driveBuf && driveBuf.length > 0 ? detectSafeAvatarMime(driveBuf) : null;
+      if (driveBuf && mimeType) {
+        putAvatarCache(ctx, safe, driveBuf, mimeType);
+        return { buffer: driveBuf, mimeType };
       }
     } catch { /* drive error fallback */ }
   }
@@ -82,14 +85,17 @@ export async function saveEmployeeAvatar(
   const buffer = Buffer.from(match[2]!.replace(/\s+/g, ''), 'base64');
   if (buffer.length < 64) throw Errors.fieldValidation('avatar_base64', 'INVALID_VALUE', 'Tệp ảnh đại diện quá nhỏ hoặc rỗng', 'empty_avatar');
   if (buffer.length > MAX_AVATAR_BYTES) throw Errors.fieldValidation('avatar_base64', 'OUT_OF_RANGE', 'Ảnh đại diện vượt quá dung lượng tối đa 5MB', buffer.length);
+  const safeMime = detectSafeAvatarMime(buffer);
+  if (!safeMime) throw Errors.fieldValidation('avatar_base64', 'INVALID_FORMAT', 'Nội dung tệp ảnh không đúng định dạng JPG, PNG hoặc WEBP', 'invalid_magic_bytes');
 
   const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 10);
   const safeCode = (emp.employee_code || emp.id).replace(/[^a-zA-Z0-9_-]/g, '');
-  const fileName = `${safeCode}_avatar_${Date.now()}_${hash}.jpg`;
+  const ext = safeMime === 'image/png' ? 'png' : safeMime === 'image/webp' ? 'webp' : 'jpg';
+  const fileName = `${safeCode}_avatar_${Date.now()}_${hash}.${ext}`;
   const localId = `avatar_${safeCode}_${Date.now()}_${hash}`;
   let finalFileId = localId;
 
-  putAvatarCache(ctx, localId, buffer, 'image/jpeg');
+  putAvatarCache(ctx, localId, buffer, safeMime);
 
   if (ctx.google.uploadDriveMedia) {
     try {
@@ -97,12 +103,12 @@ export async function saveEmployeeAvatar(
         rootFolder: DRIVE_FOLDERS.EMPLOYEE_DOCUMENTS,
         folderSegments: ['avatars'],
         fileName,
-        mimeType: 'image/jpeg',
+        mimeType: safeMime,
         data: buffer,
       });
       if (up?.fileId) {
         finalFileId = up.fileId;
-        putAvatarCache(ctx, finalFileId, buffer, 'image/jpeg');
+        putAvatarCache(ctx, finalFileId, buffer, safeMime);
       }
     } catch {
       // Giữ localId nếu Drive tạm thời không kết nối

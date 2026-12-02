@@ -130,10 +130,10 @@ export async function scanUserInvariants(
       });
     }
 
-    if (u.locked_until && new Date(u.locked_until).getTime() <= Date.now()) {
+    if (u.status === 'ACTIVE' && u.locked_until && new Date(u.locked_until).getTime() <= Date.now()) {
       let repaired = false;
       if (autoFix) {
-        addUserPatch(u.id, u.version, { locked_until: '', failed_login_count: 0, status: u.status === 'LOCKED' ? 'ACTIVE' : u.status });
+        addUserPatch(u.id, u.version, { locked_until: '', failed_login_count: 0 });
         repaired = true;
       }
       issues.push({

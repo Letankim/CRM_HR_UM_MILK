@@ -5,7 +5,7 @@ import { findBranchShiftTemplate, resolveEmployeeBranchId } from '../routes/acco
 import { isOfficialSwapEligibleEmployee } from '../routes/employee-mapper.js';
 import { listMonthKeysInRange } from './historical-shifts-loader.js';
 import { getOperationSettings } from './operations-settings.service.js';
-import { extractMonthKeyFromDate, getCachedPartitionStore, resolveTargetMonthForRecord } from './partition-write-router.js';
+import { getCachedPartitionStore, resolveTargetMonthForRecord } from './partition-write-router.js';
 import { buildShiftGroupFairnessMap, compareFairShiftCandidates } from './schedule-fairness.js';
 import { employeeShiftsOnDate, isCountedWorkShift, isProbationShift, matchEmp, resolveProbationCycle } from './schedule-rules.js';
 import { findEmployeeShiftConflictOnDate, resolveApplicableStaffingRule, toMinuteSpan } from './schedule-staffing-helper.js';
@@ -25,7 +25,8 @@ export const MONTHLY_WORK_DAYS_TARGET = { min: 10, max: 12 } as const;
 const OFF_ACTIVE = new Set(['PENDING', 'DRAFT', 'APPROVED']);
 const vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
 
-export function getShiftStoreForDate(ctx: AppContext, workDate: string) {
+export function getShiftStoreForDate(ctx: AppContext, workDate: string, preferActivePartition = false) {
+  if (preferActivePartition) return ctx.db.shiftAssignments;
   const mk = resolveTargetMonthForRecord(ctx.db, 'SHIFT_ASSIGNMENTS', { work_date: workDate }, workDate);
   return getCachedPartitionStore<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', mk) ?? ctx.db.shiftAssignments;
 }
@@ -35,7 +36,6 @@ export function collectLeavesInRangeAcrossPartitions(ctx: AppContext, dates: str
   const rangeKeys = sorted.length >= 2 ? listMonthKeysInRange(sorted[0]!, sorted[sorted.length - 1]!) : [];
   const mks = Array.from(new Set([
     ctx.db.partitionMonth, ...rangeKeys,
-    ...dates.map((d) => extractMonthKeyFromDate(d)),
     ...dates.map((d) => resolveTargetMonthForRecord(ctx.db, 'LEAVE_REQUESTS', { leave_date: d }, d)),
   ]));
   const map = new Map<string, LeaveRequest>();
@@ -48,9 +48,9 @@ export function collectLeavesInRangeAcrossPartitions(ctx: AppContext, dates: str
 }
 
 /** Bộ đếm sức chứa ca theo chi nhánh / ngày / khung ca (chỉ tính Nhân viên chính thức: 1 ca = đúng 1 người chính thức, ca thử việc không tính vào định biên). */
-function createCapacityTracker(ctx: AppContext, ignoredAssignmentIds: Set<string> = new Set()) {
+function createCapacityTracker(ctx: AppContext, ignoredAssignmentIds: Set<string> = new Set(), preferActivePartition = false) {
   const planned = new Map<string, number>(), key = (b: string, d: string, s: string) => `${b}|${d}|${s}`;
-  const existing = (b: string, d: string, s: string) => getShiftStoreForDate(ctx, d).filter((a) =>
+  const existing = (b: string, d: string, s: string) => getShiftStoreForDate(ctx, d, preferActivePartition).filter((a) =>
     !ignoredAssignmentIds.has(a.id) && a.work_date === d && a.shift_code === s && a.status !== 'DRAFT' && !isProbationShift(ctx, a) && isCountedWorkShift(a) && resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id) === b).length;
   return {
     count: (b: string, d: string, s: string) => existing(b, d, s) + (planned.get(key(b, d, s)) ?? 0),
@@ -60,12 +60,12 @@ function createCapacityTracker(ctx: AppContext, ignoredAssignmentIds: Set<string
   };
 }
 
-function collectOffBlockedAssignmentIds(ctx: AppContext, fromDate: string, toDate: string): Set<string> {
+function collectOffBlockedAssignmentIds(ctx: AppContext, fromDate: string, toDate: string, preferActivePartition = false): Set<string> {
   const activeLeaves = collectLeavesInRangeAcrossPartitions(ctx, [fromDate, toDate]).filter((l) => OFF_ACTIVE.has(l.status) && l.leave_date >= fromDate && l.leave_date <= toDate);
   const blocked = new Set<string>();
   for (const l of activeLeaves) {
     const emp = ctx.db.employees.get(l.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === l.employee_id);
-    for (const a of getShiftStoreForDate(ctx, l.leave_date).all()) {
+    for (const a of getShiftStoreForDate(ctx, l.leave_date, preferActivePartition).all()) {
       if (a.work_date === l.leave_date && isCountedWorkShift(a) && (a.employee_id === l.employee_id || (emp && matchEmp(emp)(a.employee_id)))) blocked.add(a.id);
     }
   }
@@ -75,23 +75,24 @@ function collectOffBlockedAssignmentIds(ctx: AppContext, fromDate: string, toDat
 /**
  * Lập kế hoạch tuần cho Nhân viên chính thức theo quy tắc 1 ca = đúng 1 người & xoay vòng công bằng trong nội bộ từng nhóm ca mặc định.
  */
-export function planOfficialWeek(ctx: AppContext, params: { weekStart: string; branchId?: string; historicalShifts?: ShiftAssignment[] }): PlanResult {
-  const settings = getOperationSettings(ctx.db), dates = weekDates(params.weekStart), ignoredIds = collectOffBlockedAssignmentIds(ctx, dates[0]!, dates[6]!);
-  const tracker = createCapacityTracker(ctx, ignoredIds);
+export function planOfficialWeek(ctx: AppContext, params: { weekStart: string; branchId?: string; historicalShifts?: ShiftAssignment[]; preferActivePartition?: boolean }): PlanResult {
+  const preferActive = Boolean(params.preferActivePartition);
+  const settings = getOperationSettings(ctx.db), dates = weekDates(params.weekStart), ignoredIds = collectOffBlockedAssignmentIds(ctx, dates[0]!, dates[6]!, preferActive);
+  const tracker = createCapacityTracker(ctx, ignoredIds, preferActive);
   const branches = ctx.db.branches.filter((b) => b.status === 'ACTIVE' && (!params.branchId || params.branchId === 'ALL' || b.id === params.branchId || b.code === params.branchId)).sort((a, b) => a.code.localeCompare(b.code));
   const branchSet = new Set(branches.map((b) => b.id));
   const emps = ctx.db.employees.filter((e) => isOfficialSwapEligibleEmployee(ctx, e) && branchSet.has(e.branch_id)).sort((a, b) => a.employee_code.localeCompare(b.employee_code));
   const offRequests = collectLeavesInRangeAcrossPartitions(ctx, dates).filter((l) => OFF_ACTIVE.has(l.status) && l.leave_date >= dates[0]! && l.leave_date <= dates[6]! && emps.some((e) => matchEmp(e)(l.employee_id)));
 
   const monthPrefix = params.weekStart.slice(0, 7);
-  const monthPool = (params.historicalShifts ?? getShiftStoreForDate(ctx, params.weekStart).all()).filter((a) => !ignoredIds.has(a.id) && a.work_date.startsWith(monthPrefix) && a.status !== 'DRAFT' && isCountedWorkShift(a));
+  const monthPool = (params.historicalShifts ?? getShiftStoreForDate(ctx, params.weekStart, preferActive).all()).filter((a) => !ignoredIds.has(a.id) && a.work_date.startsWith(monthPrefix) && a.status !== 'DRAFT' && isCountedWorkShift(a));
   const weeklyCount = new Map<string, number>(), monthlyCount = new Map<string, number>();
   const dailySpans = new Map<string, [number, number][]>(), dailyCodes = new Map<string, Set<string>>();
   for (const emp of emps) {
     let wCount = 0;
     const isE = matchEmp(emp);
     for (const d of dates) {
-      const ek = `${emp.id}|${d}`, approvedRows = getShiftStoreForDate(ctx, d).filter((a) => !ignoredIds.has(a.id) && a.work_date === d && isE(a.employee_id) && isCountedWorkShift(a) && a.status !== 'DRAFT');
+      const ek = `${emp.id}|${d}`, approvedRows = getShiftStoreForDate(ctx, d, preferActive).filter((a) => !ignoredIds.has(a.id) && a.work_date === d && isE(a.employee_id) && isCountedWorkShift(a) && a.status !== 'DRAFT');
       wCount += approvedRows.length;
       dailySpans.set(ek, approvedRows.map((a) => toMinuteSpan(a.start_at, a.end_at)));
       dailyCodes.set(ek, new Set(approvedRows.map((a) => a.shift_code.toUpperCase())));

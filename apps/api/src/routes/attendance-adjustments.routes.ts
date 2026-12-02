@@ -18,6 +18,7 @@ import { assertDateNotLockedByPayroll } from '../services/salary-profile.service
 import { applyApprovedAdjustmentToShift, assertNoDuplicateAdjustment } from '../services/shift-absent-scanner.js';
 import { emitScheduleRealtime, resolveEmployeeBranchId, resolveShiftTimeDetails } from './account-employee-sync.js';
 import { buildShiftFolderName, persistAttendancePhoto, queueAdjustmentPhotoDrivePatch } from './attendance-photo-storage.js';
+import { findLinkedEmployeeForUser } from './employee-mapper.js';
 
 const zCreateAdjustmentBody = z.object({
   employee_id: z.string().trim().optional().default(''), assignment_id: z.string().trim().optional().default(''), event_id: z.string().trim().optional().default(''),
@@ -82,8 +83,13 @@ export async function sweepExpiredAttendanceAdjustments(ctx: AppContext, actorId
 export function registerAttendanceAdjustmentRoutes(app: FastifyInstance, ctx: AppContext): void {
   const handleGetAdjustments = async (request: Parameters<typeof sendPaginated>[0]) => {
     const query = zListQueryBase.extend({ branch_id: z.string().trim().optional(), status: z.string().trim().optional() }).parse(request.query ?? {});
-    const activeMonth = ctx.db.partitionMonth;
+    const activeMonth = ctx.db.partitionMonth, permsQ = request.auth!.permissions;
+    const canReadAllAdj = permsQ.has('attendance.read') || permsQ.has('adjustment.approve') || permsQ.has('attendance.confirm');
     let scoped = filterByBranch(request, ctx.db.attendanceAdjustments.all(), (a) => resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id));
+    if (!canReadAllAdj) {
+      const myEmp = findLinkedEmployeeForUser(request.auth!.user, ctx);
+      scoped = myEmp ? scoped.filter((a) => a.employee_id === myEmp.id || a.employee_id === myEmp.employee_code) : [];
+    }
     if (activeMonth) {
       scoped = scoped.filter((a) => !a.work_date || extractMonthKeyFromDate(a.work_date) === activeMonth);
     }
@@ -101,8 +107,8 @@ export function registerAttendanceAdjustmentRoutes(app: FastifyInstance, ctx: Ap
       ?? ctx.db.employees.find((e) => e.user_id === caller.id || Boolean(caller.employee_id && (e.id === caller.employee_id || e.employee_code === caller.employee_id)));
     if (!emp) throw Errors.fieldValidation('employee_id', 'INVALID_VALUE', 'Không tìm thấy nhân sự', body.employee_id);
     const isSelfEmp = emp.user_id === caller.id || Boolean(caller.employee_id && (emp.id === caller.employee_id || emp.employee_code === caller.employee_id));
-    if (!isSelfEmp && !callerPerms.has('attendance.confirm') && !callerPerms.has('adjustment.approve')) {
-      throw Errors.forbidden('Vai trò của bạn chỉ có quyền xem lịch và điểm danh, không được phép tạo phiếu bổ sung công cho nhân sự khác');
+    if (!isSelfEmp && (isMeRoute || isEmployeeRole(caller.role) || (!callerPerms.has('attendance.confirm') && !callerPerms.has('adjustment.approve')))) {
+      throw Errors.forbidden('Bạn không được phép tạo phiếu bổ sung công cho nhân sự khác');
     }
     const punchType = body.punch_type ?? inferPunchType(body.kind);
     const hasEvidence = /^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(body.evidence_photo_base64);
@@ -164,10 +170,13 @@ export function registerAttendanceAdjustmentRoutes(app: FastifyInstance, ctx: Ap
     const foundBefore = await findPartitionAwareRecord<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS', id);
     const before = foundBefore?.record ?? ctx.db.attendanceAdjustments.get(id);
     if (!before) throw Errors.notFound('Phiếu bổ sung công', id);
+    if (before.status === 'APPROVED' || before.status === 'REJECTED') throw Errors.badRequest('Phiếu bổ sung công này đã được xử lý trước đó');
     assertBranchAccess(request, resolveEmployeeBranchId(ctx, before.employee_id, before.branch_id));
     assertDateNotLockedByPayroll(ctx.db, before.work_date, 'xử lý phiếu bổ sung công');
-    const actorId = request.auth!.user.id;
+    const actorId = request.auth!.user.id, callerEmp = findLinkedEmployeeForUser(request.auth!.user, ctx);
     const action = body.action ?? (body.decision === 'STORE_CONFIRMED' ? 'STORE_CONFIRM' : body.decision === 'APPROVED' ? 'HR_APPROVE' : 'HR_REJECT');
+    if (action !== 'STORE_CONFIRM' && !request.auth!.permissions.has('adjustment.approve')) throw Errors.forbidden('Chỉ HR mới có quyền phê duyệt hoặc từ chối phiếu bổ sung công');
+    if (request.auth!.user.role !== 'ADMIN' && callerEmp && (before.employee_id === callerEmp.id || before.employee_id === callerEmp.employee_code)) throw Errors.forbidden('Không thể tự xác nhận hoặc phê duyệt phiếu bổ sung công của chính mình');
     const patch = action === 'STORE_CONFIRM' ? { status: 'STORE_CONFIRMED' as const, store_confirmed_by: actorId, store_confirmed_at: nowIso(), store_note: body.decision_reason } : action === 'HR_APPROVE' ? { status: 'APPROVED' as const, hr_decision: 'APPROVED', decided_by: actorId, decision_reason: body.decision_reason, decided_at: nowIso(), applied_to_record: true } : { status: 'REJECTED' as const, hr_decision: 'REJECTED', decided_by: actorId, decision_reason: body.decision_reason, decided_at: nowIso(), applied_to_record: false };
     const updated = await updatePartitionAwareRecord<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS', id, body.version ?? before.version, patch, before.work_date, actorId);
     if (action === 'HR_REJECT') await refundCreditPointsIfUsed(ctx, before, actorId);

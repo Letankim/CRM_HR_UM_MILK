@@ -40,7 +40,7 @@ function deriveAesKey(rawSecret: string): Buffer {
 
 function candidateSecrets(ctx: AppContext): string[] {
   return Array.from(new Set([
-    ctx.env.JWT_ACCESS_SECRET, process.env.JWT_SECRET, ctx.env.GOOGLE_OAUTH_CLIENT_SECRET,
+    ctx.env.DATA_ENCRYPTION_KEY, ctx.env.JWT_ACCESS_SECRET, process.env.JWT_SECRET, ctx.env.GOOGLE_OAUTH_CLIENT_SECRET,
     'umbm-hr-zalo-aes256-secret-key-v51', 'change-me-access-secret-at-least-32-characters', 'dev-jwt-access-secret-umbm-hr-v5-1-local-only-32chars',
   ].filter((s): s is string => Boolean(s?.trim()))));
 }
@@ -139,7 +139,7 @@ export async function listHrZaloAccounts(ctx: AppContext): Promise<PublicZaloAcc
       owner_role_label: owner ? ROLE_LABELS[owner.role] : 'Quản lý Nhân sự (HR)',
       zalo_name: dec.zalo_name, zalo_phone: dec.zalo_phone, zalo_id: dec.zalo_id,
       has_credentials: Boolean(dec.access_token?.trim()), masked_credentials: maskToken(dec.access_token || ''),
-      encrypted_preview: `${r.value.slice(0, 28)}...`, is_default: Boolean(dec.is_default),
+      encrypted_preview: r.value.startsWith(ENCRYPTION_PREFIX) ? 'AES-256-GCM (Đã mã hóa)' : 'Đã bảo vệ', is_default: Boolean(dec.is_default),
       status: dec.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
       greeting_template: !dec.greeting_template || dec.greeting_template.trim().length > ZALO_FRIEND_REQUEST_MAX_CHARS ? DEFAULT_ZALO_TEMPLATES.greeting : dec.greeting_template.trim(),
       invite_template: dec.invite_template || DEFAULT_ZALO_TEMPLATES.invite,
@@ -198,8 +198,9 @@ export function renderZaloMessageTemplate(
 export function ensureInterviewRsvpUrl(
   ctx: AppContext, interviewId: string, candidateId: string, existingToken?: string, options?: { forceNew?: boolean; originOverride?: string },
 ): { token: string; url: string; renewed: boolean } {
-  const reusable = Boolean(existingToken) && !options?.forceNew && verifyRsvpToken(existingToken as string).valid;
-  const token = reusable ? (existingToken as string) : createRsvpToken({ interviewId, candidateId });
+  const rsvpSecret = ctx.env.JWT_ACCESS_SECRET;
+  const reusable = Boolean(existingToken) && !options?.forceNew && verifyRsvpToken(existingToken as string, rsvpSecret).valid;
+  const token = reusable ? (existingToken as string) : createRsvpToken({ interviewId, candidateId }, 7, rsvpSecret);
   const base = (options?.originOverride || webOrigin(ctx) || ctx.env.API_PUBLIC_ORIGIN || 'http://localhost:3000').replace(/\/$/, '');
   return { token, url: `${base}/rsvp/${token}`, renewed: !reusable };
 }

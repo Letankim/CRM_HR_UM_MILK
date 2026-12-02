@@ -40,6 +40,8 @@ export async function buildTestApp(secretChar = 'x'): Promise<TestAppContext> {
     JWT_ACCESS_SECRET: secret,
     JWT_REFRESH_SECRET: `${secret}r`,
     INTERNAL_API_TOKEN: `${secret}i`,
+    DEV_MONITOR_KEY: `dev_key_${secret.slice(0, 12)}`,
+    EMAIL_FROM_ADDRESS: 'finance-notify-test@gmail.com',
   });
   const db = new Database(await createMemoryGateway(), new WriteQueue(), MEMORY_IDS);
   await db.loadAll();

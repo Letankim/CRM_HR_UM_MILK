@@ -1,10 +1,11 @@
-import { copyFile, ensureFolderPath, exportSpreadsheetXlsx, listChildFolders, trashFile, uploadFile, withRetry, type GoogleClients } from '@umbm/google';
+import { copyFile, ensureFolderPath, exportSpreadsheetXlsx, listChildFolders, listFolderFiles, trashFile, uploadFile, type GoogleClients } from '@umbm/google';
 import { DRIVE_FOLDERS, SPREADSHEETS, type SpreadsheetKey } from '@umbm/shared';
 import type { Dayjs } from 'dayjs';
+import JSZip from 'jszip';
 import type { Env } from '../config/env.js';
 import { sheetIds } from '../config/env.js';
 import type { Database } from '../data/database.js';
-import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso, vnIsoWeekStamp } from '../lib/time.js';
 import { detectDueCatchUpBackup, resolveBackupTargets, type BackupTargetFile } from './backup-targets.helper.js';
 import type { ReconciliationService } from './reconciliation.service.js';
 import { sweepExpiredShiftsAndMarkAbsent } from './shift-absent-scanner.js';
@@ -14,11 +15,11 @@ interface BackupPlan { kind: BackupKind; folder: string[]; keys: SpreadsheetKey[
 const CRITICAL_KEYS: SpreadsheetKey[] = ['CORE', 'ATTENDANCE', 'PAYROLL'];
 const ALL_KEYS = Object.keys(SPREADSHEETS) as SpreadsheetKey[];
 
-function planFor(kind: BackupKind, at = dayjs().tz(APP_TZ)): BackupPlan {
+export function planFor(kind: BackupKind, at = dayjs().tz(APP_TZ)): BackupPlan {
   switch (kind) {
     case 'DAILY': return { kind, folder: ['daily', at.format('YYYY-MM-DD')], keys: ALL_KEYS, exportXlsx: true, at };
     case 'CRITICAL': return { kind, folder: ['critical', at.format('YYYY-MM-DD_HHmm')], keys: CRITICAL_KEYS, exportXlsx: false, at };
-    case 'WEEKLY': return { kind, folder: ['weekly', at.format('YYYY-[W]WW')], keys: ALL_KEYS, exportXlsx: true, at };
+    case 'WEEKLY': return { kind, folder: ['weekly', vnIsoWeekStamp(at)], keys: ALL_KEYS, exportXlsx: true, at };
     case 'MONTHLY': return { kind, folder: ['monthly', at.format('YYYY-MM')], keys: ALL_KEYS, exportXlsx: true, at };
     case 'PRE_OPERATION': return { kind, folder: ['pre-operation', at.format('YYYY-MM-DD_HHmmss')], keys: ALL_KEYS, exportXlsx: false, at };
   }
@@ -56,9 +57,9 @@ export class BackupService {
     const drive = this.googleClients.drive;
     const folderId = await ensureFolderPath(drive, this.env.DRIVE_ROOT_FOLDER_ID, [DRIVE_FOLDERS.BACKUPS, ...plan.folder]);
     const stamp = plan.folder[plan.folder.length - 1]!;
-    const existingRes = await withRetry(() => drive.files.list({ q: `'${folderId}' in parents and trashed=false`, fields: 'files(id,name)', pageSize: 100 })).catch(() => null);
+    const existingFiles = await listFolderFiles(drive, folderId).catch(() => []);
     const existingByName = new Map<string, string[]>();
-    for (const f of existingRes?.data.files ?? []) {
+    for (const f of existingFiles) {
       if (f.id && f.name) existingByName.set(f.name, [...(existingByName.get(f.name) ?? []), f.id]);
     }
     let filesCount = 0;
@@ -119,8 +120,8 @@ export class BackupService {
         if (!isStuckRunning && !isFailedRangeErr) continue;
 
         const kind = (['DAILY', 'CRITICAL', 'WEEKLY', 'MONTHLY', 'PRE_OPERATION'].includes(b.kind) ? b.kind : 'DAILY') as BackupKind;
-        const startedTime = b.started_at ? dayjs(b.started_at) : dayjs();
-        const plan = planFor(kind, startedTime.isValid() ? startedTime : dayjs());
+        const startedTime = b.started_at ? dayjs(b.started_at).tz(APP_TZ) : dayjs().tz(APP_TZ);
+        const plan = planFor(kind, startedTime.isValid() ? startedTime : dayjs().tz(APP_TZ));
         try {
           const { folderId, filesCount } = await this.syncDriveFilesForPlan(plan, true);
           const rows = this.collectRowCounts();
@@ -139,9 +140,11 @@ export class BackupService {
   }
 
   async runWeeklySundayArchive(actorId = 'embedded-cron') {
-    const now = dayjs().tz(APP_TZ), weekStamp = now.format('YYYY-[W]WW'), archiveName = `LUUTRU_CHAMCONG_TUAN__${weekStamp}.zip`, archiveFolder = 'LUUTRU_CHAMCONG_TUAN';
+    const now = dayjs().tz(APP_TZ), weekStamp = vnIsoWeekStamp(now), archiveName = `LUUTRU_CHAMCONG_TUAN__${weekStamp}.zip`, archiveFolder = 'LUUTRU_CHAMCONG_TUAN';
     const logRow = await this.runBackup('WEEKLY', actorId);
-    const payload = Buffer.from(JSON.stringify({ archive: archiveName, generated_at: nowIso(), events_count: this.db.attendanceEvents.all().length, adjustments_count: this.db.attendanceAdjustments.all().length, rows: this.collectRowCounts() }));
+    const zip = new JSZip();
+    zip.file('summary.json', JSON.stringify({ archive: archiveName, generated_at: nowIso(), events_count: this.db.attendanceEvents.all().length, adjustments_count: this.db.attendanceAdjustments.all().length, rows: this.collectRowCounts() }, null, 2));
+    const payload = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
     if (this.googleClients && this.env.DATA_BACKEND === 'google' && this.env.DRIVE_ROOT_FOLDER_ID) {
       const folderId = await ensureFolderPath(this.googleClients.drive, this.env.DRIVE_ROOT_FOLDER_ID, [archiveFolder, weekStamp]);
       await uploadFile(this.googleClients.drive, { name: archiveName, mimeType: 'application/zip', parentId: folderId, data: payload });
@@ -168,7 +171,7 @@ export class BackupService {
       for (const f of folders.slice(keep)) { await trashFile(this.googleClients.drive, f.id); cleaned++; }
     }
     const criticalParent = await ensureFolderPath(this.googleClients.drive, this.env.DRIVE_ROOT_FOLDER_ID, [DRIVE_FOLDERS.BACKUPS, 'critical']);
-    const cutoff = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
+    const cutoff = dayjs().tz(APP_TZ).subtract(7, 'day').format('YYYY-MM-DD');
     for (const f of await listChildFolders(this.googleClients.drive, criticalParent)) {
       if (f.name.slice(0, 10) < cutoff) { await trashFile(this.googleClients.drive, f.id); cleaned++; }
     }

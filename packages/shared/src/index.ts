@@ -14,3 +14,4 @@ export * from './interview-rubrics.js';
 export * from './pre-screen-rubric.js';
 export * from './customer-spec-constants.js';
 export * from './vietqr-emvco.js';
+export * from './html-sanitize.js';

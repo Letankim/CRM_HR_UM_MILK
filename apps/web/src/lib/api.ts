@@ -80,6 +80,7 @@ function handleUnauthorizedRedirect(): void {
   if (pathname === '/login' || pathname === '/nv/login' || pathname === '/rsvp' || pathname.startsWith('/rsvp/') || pathname === '/dev' || pathname === '/dev-monitor' || pathname.startsWith('/dev-monitor/')) return;
 
   redirectingToLogin = true;
+  if (typeof window !== 'undefined') window.setTimeout(() => { redirectingToLogin = false; }, 5000);
   void fetch(`${BASE}/auth/logout`, {
     method: 'POST',
     credentials: 'include',
@@ -148,6 +149,10 @@ async function executeRequestEnvelope<TData, TMeta = Record<string, unknown> | n
     if (res.status === 409 && code === 'VERSION_CONFLICT' && versionRetryCount < 2 && effectiveBody && typeof effectiveBody === 'object' && !Array.isArray(effectiveBody) && 'version' in effectiveBody) {
       const latestVersion = Number(details.find((d) => d.field === 'version')?.rejected_value);
       if (Number.isInteger(latestVersion) && latestVersion > 0) {
+        if (!latestVersionByPath.has(path) && latestVersionByPath.size >= 200) {
+          const oldest = latestVersionByPath.keys().next().value;
+          if (oldest) latestVersionByPath.delete(oldest);
+        }
         latestVersionByPath.set(path, latestVersion);
         const shouldApply = versionConflictPrompter ? await versionConflictPrompter(latestVersion) : true;
         if (shouldApply) {

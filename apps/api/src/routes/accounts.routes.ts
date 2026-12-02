@@ -7,7 +7,7 @@ import { hashSecret } from '../auth/password.js';
 import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
-import { auditContext, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
 import { queueAccountCreatedEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { healBranchConsistency, resolveSingleBranchId, syncEmployeeFromAccount } from './account-employee-sync.js';
@@ -131,6 +131,14 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post('/api/admin/accounts', { preHandler: requirePermission('account.manage', 'employee.manage') }, async (request, reply) => {
     const body = zCreateAccountBody.parse(request.body);
+    if (!request.auth!.permissions.has('account.manage')) {
+      if (!isEmployeeRole(body.role)) {
+        throw Errors.forbidden('Bạn không có quyền tạo tài khoản quản trị hoặc khối văn phòng');
+      }
+      if ((body.extra_permissions?.length ?? 0) > 0) {
+        throw Errors.forbidden('Bạn không có quyền gán quyền bổ sung cho tài khoản');
+      }
+    }
     let normalizedPhone = '';
     if (body.phone_number) {
       const norm = normalizePhone(body.phone_number);
@@ -157,6 +165,10 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
       (!body.branch_scope || body.branch_scope === 'ALL') && targetEmp && (body.role === 'THU_VIEC' || body.role === 'CHINH_THUC' || body.role === 'STORE')
         ? targetEmp.branch_id
         : body.branch_scope || targetEmp?.branch_id || 'ALL';
+    if (effectiveBranchScope !== 'ALL') assertBranchAccess(request, effectiveBranchScope);
+    if (!request.auth!.permissions.has('account.manage') && effectiveBranchScope === 'ALL' && request.auth!.user.branch_scope !== 'ALL') {
+      throw Errors.forbidden('Bạn không có quyền cấp phạm vi toàn hệ thống cho tài khoản');
+    }
     const created = await ctx.db.users.insert(
       {
         username: body.username, phone: normalizedPhone || targetEmp?.phone || '', display_name: body.display_name,

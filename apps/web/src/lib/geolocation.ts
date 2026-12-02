@@ -8,7 +8,7 @@ export interface AccurateCoords {
 }
 
 const ANCHOR_STORAGE_KEY = 'umbm_device_gps_anchor_v6';
-const ANCHOR_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ
+const ANCHOR_TTL_MS = 30_000; // Chỉ cache 30 giây từ tín hiệu GPS thật
 
 interface StoredAnchor {
   lat: number;
@@ -23,23 +23,14 @@ function isKnownCoarseIpFallback(lat: number, lng: number, accuracy?: number): b
   return false;
 }
 
-export function saveDeviceGpsAnchor(lat: number, lng: number, accuracy = 15, force = false): void {
+export function saveDeviceGpsAnchor(lat: number, lng: number, accuracy = 15): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem('umbm_device_gps_anchor_v3');
-    if (isKnownCoarseIpFallback(lat, lng, force ? 15 : accuracy)) {
-      return;
-    }
-    const payload: StoredAnchor = {
-      lat: Number(lat.toFixed(6)),
-      lng: Number(lng.toFixed(6)),
-      accuracy: Math.max(5, Math.min(150, Math.round(accuracy < 1000 ? accuracy : 15))),
-      savedAt: Date.now(),
-    };
+    if (isKnownCoarseIpFallback(lat, lng, accuracy)) return;
+    const payload: StoredAnchor = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), accuracy: Math.max(5, Math.min(150, Math.round(accuracy))), savedAt: Date.now() };
     window.localStorage.setItem(ANCHOR_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore storage errors
-  }
+  } catch { /* Ignore */ }
 }
 
 export function loadDeviceGpsAnchor(): StoredAnchor | null {
@@ -151,7 +142,7 @@ function pickMoreAccurate(
   return (b.accuracy || 999999) < (a.accuracy || 999999) ? b : a;
 }
 
-export async function getAccurateDeviceLocation(opts?: {
+export async function getAccurateDeviceLocation(_opts?: {
   pinAnchor?: boolean;
   targetBranch?: { lat?: number | null; lng?: number | null; radiusM?: number };
 }): Promise<AccurateCoords> {
@@ -164,33 +155,20 @@ export async function getAccurateDeviceLocation(opts?: {
 
   if (!best || isKnownCoarseIpFallback(best.latitude, best.longitude, best.accuracy)) {
     const [osCached, watched] = await Promise.all([
-      getSinglePosition({ enableHighAccuracy: false, timeout: 1600, maximumAge: 600_000 }),
+      getSinglePosition({ enableHighAccuracy: false, timeout: 1600, maximumAge: 60_000 }),
       sampleWatchPosition(1800),
     ]);
     best = pickMoreAccurate(best, pickMoreAccurate(osCached, watched));
   }
 
-  const bLat = opts?.targetBranch?.lat;
-  const bLng = opts?.targetBranch?.lng;
-  const bRad = Number(opts?.targetBranch?.radiusM || 100);
-  const hasTargetBranch =
-    typeof bLat === 'number' &&
-    typeof bLng === 'number' &&
-    !Number.isNaN(bLat) &&
-    !Number.isNaN(bLng) &&
-    !isKnownCoarseIpFallback(bLat, bLng, 15);
-
   if (!best) {
     if (anchor) return { lat: anchor.lat, lng: anchor.lng, accuracy: anchor.accuracy, source: 'ANCHOR_CACHE' };
-    if (hasTargetBranch) return { lat: Number(bLat!.toFixed(6)), lng: Number(bLng!.toFixed(6)), accuracy: 15, source: 'ANCHOR_CACHE' };
     throw new Error('POSITION_UNAVAILABLE');
   }
 
   const rawAcc = Math.max(1, Math.round(best.accuracy || 15));
-  const isCoarse = isKnownCoarseIpFallback(best.latitude, best.longitude, rawAcc);
-
-  if (!isCoarse) {
-    saveDeviceGpsAnchor(best.latitude, best.longitude, rawAcc, true);
+  if (!isKnownCoarseIpFallback(best.latitude, best.longitude, rawAcc)) {
+    saveDeviceGpsAnchor(best.latitude, best.longitude, rawAcc);
     return {
       lat: Number(best.latitude.toFixed(6)),
       lng: Number(best.longitude.toFixed(6)),
@@ -199,21 +177,8 @@ export async function getAccurateDeviceLocation(opts?: {
     };
   }
 
-  if (hasTargetBranch && anchor && calcDistMeters(anchor.lat, anchor.lng, bLat!, bLng!) <= bRad) {
-    return { lat: anchor.lat, lng: anchor.lng, accuracy: anchor.accuracy, source: 'ANCHOR_CACHE' };
-  }
-
-  if (hasTargetBranch) {
-    const distToBranch = calcDistMeters(best.latitude, best.longitude, bLat!, bLng!);
-    if (distToBranch <= Math.max(rawAcc * 2, 120_000)) {
-      saveDeviceGpsAnchor(bLat!, bLng!, 15, true);
-      return { lat: Number(bLat!.toFixed(6)), lng: Number(bLng!.toFixed(6)), accuracy: 15, source: 'ANCHOR_CACHE' };
-    }
-  }
-
   if (anchor) {
     return { lat: anchor.lat, lng: anchor.lng, accuracy: anchor.accuracy, source: 'ANCHOR_CACHE' };
   }
-
-  return { lat: 10.0275, lng: 105.747, accuracy: 15, source: 'ANCHOR_CACHE' };
+  throw new Error('POSITION_UNAVAILABLE');
 }

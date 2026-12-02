@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { loadAvatarBuffer, removeEmployeeAvatar, saveEmployeeAvatar } from '../services/employee-avatar.service.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
 
@@ -12,13 +12,17 @@ const zAvatarUploadBody = z.object({
 });
 
 export async function employeeAvatarRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.get('/api/employees/avatars/:fileId', async (request, reply) => {
+  app.get('/api/employees/avatars/:fileId', { preHandler: requireAuth() }, async (request, reply) => {
     const { fileId } = request.params as { fileId: string };
+    const isAllowed = ctx.db.employees.all(true).some((e) => !e.is_deleted && e.avatar_file_id === fileId);
+    if (!isAllowed) throw Errors.notFound('Ảnh đại diện trên Google Drive', fileId);
     const media = await loadAvatarBuffer(ctx, fileId);
     if (!media) throw Errors.notFound('Ảnh đại diện trên Google Drive', fileId);
     return reply
       .header('Content-Type', media.mimeType || 'image/jpeg')
-      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', 'sandbox')
+      .header('Cache-Control', 'private, max-age=86400')
       .send(media.buffer);
   });
 
@@ -27,6 +31,7 @@ export async function employeeAvatarRoutes(app: FastifyInstance, ctx: AppContext
     const body = zAvatarUploadBody.parse(request.body);
     const emp = ctx.db.employees.get(id) ?? ctx.db.employees.find((e) => e.employee_code === id);
     if (!emp) throw Errors.notFound('Hồ sơ nhân sự', id);
+    assertBranchAccess(request, emp.branch_id);
 
     const saved = await saveEmployeeAvatar(ctx, { employeeId: emp.id, base64: body.avatar_base64, actorId: request.auth!.user.id });
     await ctx.audit.record(auditContext(request), {
@@ -42,6 +47,7 @@ export async function employeeAvatarRoutes(app: FastifyInstance, ctx: AppContext
     const { id } = request.params as { id: string };
     const emp = ctx.db.employees.get(id) ?? ctx.db.employees.find((e) => e.employee_code === id);
     if (!emp) throw Errors.notFound('Hồ sơ nhân sự', id);
+    assertBranchAccess(request, emp.branch_id);
 
     await removeEmployeeAvatar(ctx, emp.id, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), {

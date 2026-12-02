@@ -14,7 +14,7 @@ import {
 import type { Database } from '../data/database.js';
 import { getOperationSettings } from '../services/operations-settings.service.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
 import { getDummyHash, verifySecret } from './password.js';
 import type { TokenClaims } from './tokens.js';
 
@@ -41,6 +41,24 @@ export function parseExtraPermissions(raw: string): Permission[] {
 
 export type PinChangeReason = 'FIRST_LOGIN' | 'RESET' | 'EXPIRED';
 export interface PinChangeState { required: boolean; reason: PinChangeReason | null }
+
+/** Kiểm tra đợt xoay mã PIN định kỳ từ ngày 01 đến ngày 05 hàng tháng hoặc quá hạn pinRotationDays. */
+export function isPinRotationRequiredInWindow(
+  user: { must_change_pin?: boolean; pin_changed_at?: string; activated_at?: string; created_at?: string; role?: User['role'] },
+  pinRotationDays: number,
+  nowInput?: string | Date,
+): { required: boolean; inDay01To05Window: boolean; reason: PinChangeReason | null } {
+  const now = (nowInput ? dayjs(nowInput) : dayjs()).tz(APP_TZ);
+  const inDay01To05Window = now.date() >= 1 && now.date() <= 5;
+  if (user.must_change_pin) return { required: true, inDay01To05Window, reason: user.pin_changed_at ? 'RESET' : 'FIRST_LOGIN' };
+  if (pinRotationDays <= 0) return { required: false, inDay01To05Window, reason: null };
+  const base = user.pin_changed_at || user.activated_at || user.created_at;
+  const expiredByDays = Boolean(base && now.diff(dayjs(base).tz(APP_TZ), 'day') >= pinRotationDays);
+  const isEmployeeAccount = !user.role || isEmployeeRole(user.role);
+  const changedThisMonth = Boolean(base && dayjs(base).tz(APP_TZ).format('YYYY-MM') === now.format('YYYY-MM'));
+  if (expiredByDays || (isEmployeeAccount && inDay01To05Window && !changedThisMonth)) return { required: true, inDay01To05Window, reason: 'EXPIRED' };
+  return { required: false, inDay01To05Window, reason: null };
+}
 
 export function toPublicUser(user: User, pinState?: PinChangeState, avatarUrl?: string | null): PublicUser {
   const extraPermissions = parseExtraPermissions(user.permissions_json).filter(
@@ -78,7 +96,7 @@ export class AuthService {
     }
 
     if (user.locked_until && dayjs(user.locked_until).isAfter(dayjs())) {
-      throw Errors.locked(`Tài khoản tạm khóa đến ${dayjs(user.locked_until).format('HH:mm DD/MM/YYYY')} do nhập sai nhiều lần`);
+      throw Errors.locked(`Tài khoản tạm khóa đến ${dayjs(user.locked_until).tz(APP_TZ).format('HH:mm DD/MM/YYYY')} do nhập sai nhiều lần`);
     }
 
     const ok = await verifySecret(user.password_hash, secret);
@@ -90,7 +108,7 @@ export class AuthService {
         user.version,
         {
           failed_login_count: lock ? 0 : failed,
-          locked_until: lock ? dayjs().add(LOCK_MINUTES, 'minute').format('YYYY-MM-DDTHH:mm:ssZ') : user.locked_until,
+          locked_until: lock ? dayjs().tz(APP_TZ).add(LOCK_MINUTES, 'minute').format('YYYY-MM-DDTHH:mm:ssZ') : user.locked_until,
         },
         'system',
       );
@@ -119,11 +137,8 @@ export class AuthService {
    * do Quản trị viên cấu hình (AUTH_PIN_ROTATION_DAYS, 0 = không áp dụng).
    */
   resolvePinState(user: User): PinChangeState {
-    if (user.must_change_pin) return { required: true, reason: user.pin_changed_at ? 'RESET' : 'FIRST_LOGIN' };
-    const days = getOperationSettings(this.db).pinRotationDays;
-    const base = user.pin_changed_at || user.activated_at || user.created_at;
-    if (days > 0 && base && dayjs().diff(dayjs(base), 'day') >= days) return { required: true, reason: 'EXPIRED' };
-    return { required: false, reason: null };
+    const res = isPinRotationRequiredInWindow(user, getOperationSettings(this.db).pinRotationDays);
+    return { required: res.required, reason: res.reason };
   }
 
   /** Tìm tài khoản Cổng Nhân viên theo số điện thoại (bước 1 đăng nhập 2 bước). */
@@ -170,43 +185,21 @@ export class AuthService {
   }
 
   private findByIdentifier(identifier: string, app: 'backoffice' | 'employee'): User | undefined {
-    const id = identifier.trim();
-    const lower = id.toLowerCase();
-    const phone = normalizePhone(id);
-
+    const id = identifier.trim(), lower = id.toLowerCase(), phone = normalizePhone(id);
     if (app === 'employee') {
-      const matchedEmpCodes = new Set<string>();
-      const matchedUserIds = new Set<string>();
+      const matchedEmpCodes = new Set<string>(), matchedUserIds = new Set<string>();
       if (phone) {
-        for (const e of this.db.employees.all()) {
-          if (e.phone === phone) {
-            matchedEmpCodes.add(e.employee_code.toUpperCase());
-            if (e.user_id) matchedUserIds.add(e.user_id);
-          }
-        }
+        for (const e of this.db.employees.all()) if (e.phone === phone) { matchedEmpCodes.add(e.employee_code.toUpperCase()); if (e.user_id) matchedUserIds.add(e.user_id); }
       }
-      const candidates = this.db.users.all().filter((u) => {
-        if (phone && (u.phone === phone || matchedUserIds.has(u.id) || (u.employee_id && matchedEmpCodes.has(u.employee_id.toUpperCase())))) {
-          return true;
-        }
-        return u.username.toLowerCase() === lower || Boolean(u.email && u.email.toLowerCase() === lower);
-      });
+      const candidates = this.db.users.all().filter((u) => (phone && (u.phone === phone || matchedUserIds.has(u.id) || (u.employee_id && matchedEmpCodes.has(u.employee_id.toUpperCase())))) || u.username.toLowerCase() === lower || Boolean(u.email && u.email.toLowerCase() === lower));
       candidates.sort((a, b) => {
-        const aRole = isEmployeeRole(a.role) ? 0 : 1;
-        const bRole = isEmployeeRole(b.role) ? 0 : 1;
+        const aRole = isEmployeeRole(a.role) ? 0 : 1, bRole = isEmployeeRole(b.role) ? 0 : 1;
         if (aRole !== bRole) return aRole - bRole;
-        const aActive = a.status === 'ACTIVE' ? 0 : a.status === 'PENDING_ACTIVATION' ? 1 : 2;
-        const bActive = b.status === 'ACTIVE' ? 0 : b.status === 'PENDING_ACTIVATION' ? 1 : 2;
-        return aActive - bActive;
+        const rank = (s: User['status']) => (s === 'ACTIVE' ? 0 : s === 'PENDING_ACTIVATION' ? 1 : 2);
+        return rank(a.status) - rank(b.status);
       });
       return candidates[0];
     }
-
-    return this.db.users.find(
-      (u) =>
-        u.username.toLowerCase() === lower ||
-        Boolean(u.email && u.email.toLowerCase() === lower) ||
-        Boolean(phone && u.phone === phone),
-    );
+    return this.db.users.find((u) => u.username.toLowerCase() === lower || Boolean(u.email && u.email.toLowerCase() === lower) || Boolean(phone && u.phone === phone));
   }
 }

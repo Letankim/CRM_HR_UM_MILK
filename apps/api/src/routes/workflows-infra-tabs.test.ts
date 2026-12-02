@@ -32,7 +32,9 @@ describe('Workflows, Infrastructure & Full Tab APIs (AI-INFRA-07..09, FLOW-02..0
     expect(peerUser.must_change_pin).toBe(true);
     await app.inject({ method: 'POST', url: '/api/admin/accounts/bulk-action', headers: adminHeaders, payload: { action: 'ACTIVATE', items: [{ id: peerUser.id, version: peerUser.version }] } });
     const peerHeaders = { ...web, cookie: (await login('0912345670', '135791', 'employee')).cookie };
-    expect((await app.inject({ method: 'PUT', url: '/api/auth/password', headers: peerHeaders, payload: { current_secret: '135791', new_secret: '975310', confirm_secret: '975310' } })).statusCode).toBe(200);
+    const peerLoginRes = await app.inject({ method: 'PUT', url: '/api/auth/password', headers: peerHeaders, payload: { current_secret: '135791', new_secret: '975310', confirm_secret: '975310' } });
+    expect(peerLoginRes.statusCode).toBe(200);
+    const peerUpdatedHeaders = { ...web, cookie: (peerLoginRes.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') ?? peerHeaders.cookie };
 
     const mine = (await app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hrHeaders, payload: { employee_id: offEmp.id, work_date: day(3), shift_code: 'CA_SANG', status: 'PUBLISHED' } })).json().data;
     const theirs = (await app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hrHeaders, payload: { employee_id: peer.id, work_date: day(4), shift_code: 'CA_CHIEU', status: 'PUBLISHED' } })).json().data;
@@ -46,7 +48,7 @@ describe('Workflows, Infrastructure & Full Tab APIs (AI-INFRA-07..09, FLOW-02..0
     expect((await app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${swap.id}/decide`, headers: hrHeaders, payload: { version: swap.version, decision: 'APPROVED' } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${swap.id}/peer-respond`, headers: nv2, payload: { version: swap.version, accept: true } })).statusCode).toBe(403);
 
-    const accept = await app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${swap.id}/peer-respond`, headers: peerHeaders, payload: { version: swap.version, accept: true, peer_note: 'Đồng ý đổi' } });
+    const accept = await app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${swap.id}/peer-respond`, headers: peerUpdatedHeaders, payload: { version: swap.version, accept: true, peer_note: 'Đồng ý đổi' } });
     expect(accept.statusCode).toBe(200);
     expect(accept.json().data.status).toBe('APPROVED');
     expect(db.shiftAssignments.get(mine.id)?.employee_id).toBe(peer.id);
@@ -57,26 +59,29 @@ describe('Workflows, Infrastructure & Full Tab APIs (AI-INFRA-07..09, FLOW-02..0
     await app.close();
   });
   it('enforces GPS Haversine radius, blocks gallery selfie uploads, and preserves raw attendance events on adjustment', async () => {
-    const { app, db, loginHeaders } = await buildTestApp('v');
+    const { app, db, login, loginHeaders } = await buildTestApp('v');
     const hrHeaders = await loginHeaders('hr');
-    const publishedAssign = db.shiftAssignments.find((a) => a.status === 'PUBLISHED')!;
+    const publishedAssign = db.shiftAssignments.find((a) => a.status === 'PUBLISHED' && !db.attendanceEvents.all().some((e) => e.assignment_id === a.id && e.type === 'CHECK_IN'))!;
     const branch = db.branches.get(publishedAssign.branch_id)!;
+    const ownerEmp = db.employees.get(publishedAssign.employee_id) ?? db.employees.find((e) => e.employee_code === publishedAssign.employee_id)!;
+    const ownerUser = db.users.find((u) => u.id === ownerEmp.user_id || u.employee_id === ownerEmp.employee_code)!;
+    const empCheckHeaders = { cookie: (await login(ownerUser.phone || '0901000001', '246810', 'employee')).cookie, 'x-umbm-client': 'web' };
 
     const galleryAttempt = await app.inject({
-      method: 'POST', url: '/api/attendance/check', headers: hrHeaders,
+      method: 'POST', url: '/api/attendance/check', headers: empCheckHeaders,
       payload: { assignment_id: publishedAssign.id, kind: 'CHECK_IN', lat: branch.lat, lng: branch.lng, selfie_source: 'GALLERY' },
     });
     expect(galleryAttempt.statusCode).toBe(400);
 
     const farGpsAttempt = await app.inject({
-      method: 'POST', url: '/api/attendance/check', headers: hrHeaders,
+      method: 'POST', url: '/api/attendance/check', headers: empCheckHeaders,
       payload: { assignment_id: publishedAssign.id, kind: 'CHECK_IN', lat: branch.lat + 0.05, lng: branch.lng + 0.05, selfie_source: 'LIVE_CAMERA' },
     });
     expect(farGpsAttempt.statusCode).toBe(400);
     expect(farGpsAttempt.json().errors.details[0].code).toBe('OUT_OF_RANGE');
 
     const validCheckIn = await app.inject({
-      method: 'POST', url: '/api/attendance/check', headers: hrHeaders,
+      method: 'POST', url: '/api/attendance/check', headers: empCheckHeaders,
       payload: { assignment_id: publishedAssign.id, kind: 'CHECK_IN', lat: branch.lat, lng: branch.lng, selfie_source: 'LIVE_CAMERA' },
     });
     expect(validCheckIn.statusCode).toBe(201);

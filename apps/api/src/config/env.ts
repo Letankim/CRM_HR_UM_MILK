@@ -12,14 +12,18 @@ const zEnv = z.object({
   POSTGRES_SYNC_INTERVAL_MS: z.coerce.number().int().min(100).default(1200),
   /** Dung lượng lưu trữ tối đa của gói PostgreSQL tính theo MB (mặc định 1024 MB = 1 GB Aiven Free). */
   POSTGRES_MAX_STORAGE_MB: z.coerce.number().int().min(64).default(1024),
-  /** Mã khóa bảo mật mặc định để truy cập trang Giám sát Kỹ thuật (/dev-monitor), xác thực phía Backend. */
-  DEV_MONITOR_KEY: z.string().trim().min(6, 'DEV_MONITOR_KEY phải dài tối thiểu 6 ký tự').default('umbm-dev-monitor-2026'),
+  /** Mã khóa bảo mật truy cập trang Giám sát Kỹ thuật (/dev-monitor) — bắt buộc cấu hình qua biến môi trường nếu bật. */
+  DEV_MONITOR_KEY: z.string().trim().default('').refine((v) => v === '' || v.length >= 6, 'DEV_MONITOR_KEY phải dài tối thiểu 6 ký tự'),
   PORT: z.coerce.number().int().optional(),
   API_PORT: z.coerce.number().int().default(4000),
   API_PUBLIC_ORIGIN: z
     .string()
     .default('http://localhost:3000')
     .transform((v) => v.trim().replace(/\/+$/, '')),
+  CORS_ALLOWED_ORIGINS: z.string().default(''),
+  SMTP_RELAY_ORIGIN: z.string().default(''),
+  SMTP_RELAY_SECRET: z.string().default(''),
+  DATA_ENCRYPTION_KEY: z.string().default(''),
   JWT_ACCESS_SECRET: zSecret,
   JWT_REFRESH_SECRET: zSecret,
   INTERNAL_API_TOKEN: zSecret,
@@ -49,10 +53,13 @@ const zEnv = z.object({
     .default('true')
     .transform((v) => v !== 'false' && v !== '0'),
   EMAIL_FROM_NAME: z.string().default('Ụm Bò Milk HR'),
-  EMAIL_FROM_ADDRESS: z.string().default('3do.service.veo@gmail.com'),
-  SMTP_HOST: z.string().default('smtp.gmail.com'),
-  SMTP_PORT: z.coerce.number().int().default(465),
-  GMAIL_APP_PASSWORD: z.string().default('bxkkbhjedhpiidbd'),
+  EMAIL_FROM_ADDRESS: z.string().trim().optional().transform((v) => v ?? ''),
+  SMTP_HOST: z.string().trim().optional().transform((v) => v ?? ''),
+  SMTP_PORT: z.preprocess(
+    (v) => (v === undefined || v === '' ? undefined : v),
+    z.coerce.number().int().min(1, 'SMTP_PORT phải từ 1 đến 65535').max(65535, 'SMTP_PORT phải từ 1 đến 65535').optional(),
+  ),
+  GMAIL_APP_PASSWORD: z.string().trim().optional().transform((v) => v ?? ''),
 });
 
 export type Env = z.infer<typeof zEnv>;
@@ -68,6 +75,16 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   }
   if (parsed.data.NODE_ENV === 'production' && parsed.data.DATA_BACKEND !== 'google') {
     throw new Error('Production bắt buộc DATA_BACKEND=google.');
+  }
+  if (parsed.data.NODE_ENV !== 'test' && parsed.data.EMAIL_ENABLED) {
+    const missingSmtp: string[] = [];
+    if (!parsed.data.EMAIL_FROM_ADDRESS) missingSmtp.push('EMAIL_FROM_ADDRESS');
+    if (!parsed.data.SMTP_HOST) missingSmtp.push('SMTP_HOST');
+    if (!parsed.data.SMTP_PORT) missingSmtp.push('SMTP_PORT');
+    if (!parsed.data.GMAIL_APP_PASSWORD) missingSmtp.push('GMAIL_APP_PASSWORD');
+    if (missingSmtp.length > 0) {
+      throw new Error(`Khi bật gửi Email (EMAIL_ENABLED=true), bắt buộc phải cấu hình đầy đủ biến môi trường: ${missingSmtp.join(', ')}`);
+    }
   }
   if (parsed.data.PORT) {
     parsed.data.API_PORT = parsed.data.PORT;

@@ -9,6 +9,7 @@ import type { AppContext } from '../context.js';
 import { resolveStaffGroupLabel } from '../routes/employee-mapper.js';
 import { getOperationSettings } from './operations-settings.service.js';
 import { resolvePayrollMediaUrl } from './payroll-media-storage.js';
+import { resolveWorkCollectorStores } from './data-partition-employee.helper.js';
 import { collectWorkEntries, type ShiftPayrollLog } from './payroll-work-collector.js';
 import { currentProfile, profilesOf, resolveProfileAt } from './salary-profile.service.js';
 
@@ -50,23 +51,15 @@ export function mapSnapshot(s: PayrollSnapshot, ctx: AppContext, viewerRole?: st
   const rateType = rate?.rate_type ?? 'HOURLY';
   let detail: SnapshotAdjustmentsDetail = {};
   let allowanceLines: { code: string; label: string; amount: number }[] = [];
-  try {
-    detail = JSON.parse(s.adjustments_json || '{}');
-    allowanceLines = JSON.parse(s.allowances_json || '[]');
-  } catch {
-    /* dữ liệu snapshot cũ không có chi tiết */
-  }
-  const isEmp = (val?: string) => Boolean(val && (val === s.employee_id || val === s.employee_code));
-  const empShifts = ctx.db.shiftAssignments.filter((sh) => isEmp(sh.employee_id) && sh.work_date >= fromDate && sh.work_date <= toDate);
-  const deletedShifts = ctx.db.shiftAssignments.all(true).filter((sh) => sh.is_deleted && isEmp(sh.employee_id) && sh.work_date >= fromDate && sh.work_date <= toDate);
+  try { detail = JSON.parse(s.adjustments_json || '{}'); allowanceLines = JSON.parse(s.allowances_json || '[]'); } catch { /* legacy */ }
+  const stores = resolveWorkCollectorStores(ctx, fromDate, toDate), isEmp = (val?: string) => Boolean(val && (val === s.employee_id || val === s.employee_code));
+  const empShifts = stores.shiftsAll(false).filter((sh) => isEmp(sh.employee_id) && sh.work_date >= fromDate && sh.work_date <= toDate);
+  const deletedShifts = stores.shiftsAll(true).filter((sh) => sh.is_deleted && isEmp(sh.employee_id) && sh.work_date >= fromDate && sh.work_date <= toDate);
   const isDeletedRef = (assignId?: string, workDate?: string, shiftCode?: string) => {
-    if (assignId) return !ctx.db.shiftAssignments.get(assignId);
-    if (workDate && shiftCode && !empShifts.some((a) => a.work_date === workDate && a.shift_code === shiftCode)) {
-      if (deletedShifts.some((a) => a.work_date === workDate && a.shift_code === shiftCode)) return true;
-    }
-    return false;
+    if (assignId) return !stores.getShift(assignId);
+    return Boolean(workDate && shiftCode && !empShifts.some((a) => a.work_date === workDate && a.shift_code === shiftCode) && deletedShifts.some((a) => a.work_date === workDate && a.shift_code === shiftCode));
   };
-  const empAdjs = ctx.db.attendanceAdjustments.filter(
+  const empAdjs = stores.adjustments().filter(
     (a) => isEmp(a.employee_id) && a.work_date >= fromDate && a.work_date <= toDate && !isDeletedRef(a.assignment_id, a.work_date, a.shift_code),
   );
   const liveWork = !isLockedFinal ? collectWorkEntries(ctx, s.employee_id || s.employee_code, fromDate, toDate) : null;

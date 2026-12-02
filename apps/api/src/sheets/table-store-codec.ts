@@ -123,6 +123,7 @@ export function recordToRow(headers: readonly string[], record: unknown): string
  * Trả về `true` nếu cần mở rộng thêm cột mới ở cuối (các cột còn lại đang trống).
  */
 export function checkHeader(name: string, expected: readonly string[], header: string[]): boolean {
+  if (header.length === 0 || header.every((c) => (c ?? '').trim() === '')) return true;
   for (let i = 0; i < expected.length; i++) {
     const actual = (header[i] ?? '').trim();
     if (actual === expected[i]) continue;
@@ -194,4 +195,16 @@ export async function loadAndParseTarget<T extends BaseRecord>(
   if (checkHeader(targetName, opts.headers, rows[0] ?? [])) await gateway.updateRow(sid, tab, 1, [...opts.headers]);
   const { entries, invalid } = parseSheetRows(opts.headers, opts.schema, rows);
   return { spreadsheetId: sid, tab, entries, invalid, loadedAt: nowIso(), lastLoadedMs: Date.now() };
+}
+
+/** Xác thực phiên bản live trên Google Sheets cho một nhóm dòng trước khi batchUpdate. */
+export async function verifyBatchLiveVersions(gateway: SheetsGateway, sid: string, tab: string, headers: readonly string[], staged: readonly { id: string; row: number; expectedVersion: number }[]): Promise<number | null> {
+  if (staged.length > 5) {
+    const allRows = await gateway.readTab(sid, tab);
+    for (const s of staged) { const live = rowToObject(headers, allRows[s.row - 1] ?? []); if (String(live.id) !== s.id || Number(live.version) !== s.expectedVersion) return Number(live.version) || 0; }
+    return null;
+  }
+  const lives = await Promise.all(staged.map((s) => gateway.readRow(sid, tab, s.row, headers.length)));
+  for (let i = 0; i < staged.length; i++) { const s = staged[i]!, live = rowToObject(headers, lives[i] ?? []); if (String(live.id) !== s.id || Number(live.version) !== s.expectedVersion) return Number(live.version) || 0; }
+  return null;
 }

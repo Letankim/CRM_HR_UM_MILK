@@ -2,10 +2,10 @@
 
 import { App, Button, Col, Form, Input, Modal, Row, Select, Space, Tabs } from 'antd';
 import { CloseOutlined, ContactsOutlined, DollarOutlined, IdcardOutlined, PlusOutlined, SaveOutlined, SettingOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query'; import { useEffect, useState } from 'react';
 import { EMPLOYEE_STATUS_OPTIONS, EMPLOYMENT_TYPE_OPTIONS } from '@umbm/shared';
 import { api } from '@/lib/api';
+import { vnTodayYmd } from '@/lib/vn-time';
 import { generateEmployeeCode, generatePin6 } from '@/lib/auto-generate';
 import { applyApiFormErrors, clearChangedFieldErrors } from '@/lib/form-error';
 import { useShiftTemplates } from '../hooks/useShiftTemplates';
@@ -93,7 +93,7 @@ export function EmployeeCreateModal({ open, editing, existingCodes = [], branche
       form.setFieldsValue({
         employee_code: generateEmployeeCode(existingCodes), stage: 'PROBATION', staff_group: 'BARISTA',
         status: 'ACTIVE', employment_type: 'PROBATION', default_shift_code: 'CA_SANG',
-        probation_start: new Date().toISOString().slice(0, 10),
+        probation_start: vnTodayYmd(),
         salary: SALARY_FIELD_DEFAULTS, branch_id: branches[0]?.value, account_mode: 'AUTO_CREATE', initial_pin: generatePin6(),
       });
     }

@@ -10,7 +10,7 @@ import { auditContext, requirePermission } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
 import { resolvePayrollMediaUrl } from '../services/payroll-media-storage.js';
-import { notifyPayrollRoleWithEmail } from '../services/payroll-signature-workflow.service.js';
+import { assertPeriodApprovalSoD, notifyPayrollRoleWithEmail } from '../services/payroll-signature-workflow.service.js';
 import { mapSnapshot, recalculatePeriodSnapshots } from '../services/payroll-snapshot.service.js';
 import { ensurePublishedPeriodPayslips, generatePayslips } from '../services/payslip.service.js';
 import { healBranchConsistency } from './account-employee-sync.js';
@@ -41,11 +41,9 @@ export const withPeriodLabel = (ctx: AppContext, p: PayPeriod) => {
     financeSignatureUrl: resolvePayrollMediaUrl(p.finance_signature_file_id), financeSignedBy: p.finance_signed_by || '', financeSignedAt: p.finance_signed_at || null,
   };
 };
-const withLabel = withPeriodLabel;
-
 export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/api/admin/payroll/runs', { preHandler: requirePermission('payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay') }, async (request) => {
-    const runs = ctx.db.payPeriods.all().reverse().sort((a, b) => b.from_date.localeCompare(a.from_date)).map((p) => withLabel(ctx, p));
+    const runs = ctx.db.payPeriods.all().reverse().sort((a, b) => b.from_date.localeCompare(a.from_date)).map((p) => withPeriodLabel(ctx, p));
     return sendSuccess(request, 'Lấy tổng quan kỳ lương thành công', { runs, items: ctx.db.payrollItems.all().reverse() });
   });
 
@@ -62,7 +60,7 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
       }
     }
     if (allowBgSync) await ensurePublishedPeriodPayslips(ctx, actorId);
-    const allItems = ctx.db.payPeriods.all().map((p) => withLabel(ctx, p));
+    const allItems = ctx.db.payPeriods.all().map((p) => withPeriodLabel(ctx, p));
     const result = paginateAndSort(allItems, {
       page: Number(q.page) || 1, perPage: Number(q.per_page) || 50, maxPerPage: 200,
       defaultSortBy: 'from_date', defaultSortOrder: 'desc', q: q.q,
@@ -116,10 +114,10 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     };
     if (q.page !== undefined) {
       const result = paginateAndSort(filtered, { page: Number(q.page) || 1, perPage: Number(q.per_page) || 12, maxPerPage: 500, defaultSortBy: 'employeeCode', defaultSortOrder: 'asc' });
-      Object.assign(result.meta.filters as Record<string, unknown>, { summary, period: withLabel(ctx, period) });
+      Object.assign(result.meta.filters as Record<string, unknown>, { summary, period: withPeriodLabel(ctx, period) });
       return sendPaginated(request, 'Lấy chi tiết bảng lương thành công', result);
     }
-    return sendSuccess(request, 'Lấy chi tiết bảng lương thành công', { period: withLabel(ctx, period), snapshots: filtered, summary });
+    return sendSuccess(request, 'Lấy chi tiết bảng lương thành công', { period: withPeriodLabel(ctx, period), snapshots: filtered, summary });
   });
 
   app.post('/api/admin/payroll/periods', { preHandler: requirePermission('payroll.manage', 'system.config') }, async (request, reply) => {
@@ -137,7 +135,7 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     const populated = await recalculatePeriodSnapshots(ctx, created, actorId, true);
     await ctx.audit.record(auditContext(request), { action: 'payroll_period.create', entity: 'PAY_PERIODS', entityId: populated.id, after: { period_code: populated.period_code, total_net_vnd: populated.total_net_vnd } });
     reply.code(201);
-    return sendSuccess(request, 'Đã khởi tạo kỳ lương và tự động tổng hợp bảng lương theo hồ sơ lương từng nhân sự', withLabel(ctx, populated));
+    return sendSuccess(request, 'Đã khởi tạo kỳ lương và tự động tổng hợp bảng lương theo hồ sơ lương từng nhân sự', withPeriodLabel(ctx, populated));
   });
 
   app.post('/api/admin/payroll/periods/:id/recalculate', { preHandler: requirePermission('payroll.manage', 'system.config') }, async (request) => {
@@ -145,7 +143,7 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     if (!period) throw Errors.notFound('Không tìm thấy kỳ lương');
     if (period.status !== 'DRAFT' && period.status !== 'RECONCILE') throw Errors.conflict('Kỳ lương đã phê duyệt, snapshot đã đóng băng và không được tính lại');
     const updated = await recalculatePeriodSnapshots(ctx, period, request.auth!.user.id, true);
-    return sendSuccess(request, 'Đã tính lại bảng lương theo dữ liệu công và hồ sơ lương mới nhất', withLabel(ctx, updated));
+    return sendSuccess(request, 'Đã tính lại bảng lương theo dữ liệu công và hồ sơ lương mới nhất', withPeriodLabel(ctx, updated));
   });
 
   app.delete('/api/admin/payroll/periods/:id', { preHandler: requirePermission('payroll.manage', 'system.config') }, async (request) => {
@@ -167,6 +165,7 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
       throw Errors.fieldValidation('target_status', 'INVALID_VALUE', `Không thể chuyển kỳ lương từ "${PAY_PERIOD_STATUS_LABELS[before.status]}" sang "${PAY_PERIOD_STATUS_LABELS[body.target_status]}"`, body.target_status);
     }
     const actorId = request.auth!.user.id;
+    if (body.target_status === 'APPROVED') assertPeriodApprovalSoD({ id: actorId, role: request.auth!.user.role, hasSysConfig: request.auth!.permissions.has('system.config') }, before);
     let current = before;
     if (body.target_status === 'RECONCILE' || body.target_status === 'APPROVED') {
       if (before.status === 'DRAFT' || before.status === 'RECONCILE') current = await recalculatePeriodSnapshots(ctx, before, actorId, true);
@@ -214,6 +213,6 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     await ensureSyncedNotifications(ctx);
     if (body.target_status !== 'PUBLISHED' && body.target_status !== 'PAID') ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE', 'HR'] }, SocketEvents.PAYROLL_UPDATED, { periodId: updated.id, status: updated.status });
     await ctx.audit.record(auditContext(request), { action: 'payroll_period.transition', entity: 'PAY_PERIODS', entityId: id, before: { status: before.status }, after: { status: updated.status } });
-    return sendSuccess(request, `Đã chuyển trạng thái kỳ lương sang "${PAY_PERIOD_STATUS_LABELS[updated.status]}"`, withLabel(ctx, updated));
+    return sendSuccess(request, `Đã chuyển trạng thái kỳ lương sang "${PAY_PERIOD_STATUS_LABELS[updated.status]}"`, withPeriodLabel(ctx, updated));
   });
 }

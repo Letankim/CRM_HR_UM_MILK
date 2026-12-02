@@ -28,7 +28,7 @@ function computePeriodDirtySig(ctx: AppContext, period: PayPeriod, workStores: R
     sumVer(rows.filter((r) => r.work_date >= period.from_date && r.work_date <= period.to_date));
   const allShifts = workStores.shiftsAll(true);
   return [
-    'v6', ctx.db.partitionMonth, period.version, period.from_date, period.to_date,
+    'v7', ctx.db.partitionMonth, period.version, period.from_date, period.to_date,
     allShifts.length, sumVer(ctx.db.employees.all(true)), sumVer(ctx.db.payRates.all(true)),
     inRange(allShifts), inRange(workStores.events()), inRange(workStores.adjustments()),
     sumVer(workStores.leaves().filter((l) => l.leave_date >= period.from_date && l.leave_date <= period.to_date)),
@@ -116,17 +116,11 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
     const { entries, absentCount, source } = workSummary;
     const empItems = periodItems.filter((i) => i.employee_id === emp.id || i.employee_id === emp.employee_code);
     const r = computeEmployeePayroll({
-      emp,
-      profiles: profilesOf(ctx.db, emp.id),
-      entries,
-      items: empItems,
-      absentCount,
-      leaveOffCount: workSummary.leaveOffCount,
-      periodFromDate: period.from_date,
-      periodToDate: period.to_date,
+      emp, profiles: profilesOf(ctx.db, emp.id), entries, items: empItems,
+      absentCount, leaveOffCount: workSummary.leaveOffCount, lateFineVnd: workSummary.lateFineVnd,
+      periodFromDate: period.from_date, periodToDate: period.to_date,
       swapAllowanceVnd: SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd,
-      defaultStandardWorkDays: opSettings.standardWorkDaysPerMonth,
-      defaultStandardHoursPerDay: opSettings.standardHoursPerDay,
+      defaultStandardWorkDays: opSettings.standardWorkDaysPerMonth, defaultStandardHoursPerDay: opSettings.standardHoursPerDay,
     });
     const missingProfile = r.missingProfileShifts > 0 || (entries.length > 0 && !r.primaryProfile);
     if (missingProfile) totals.unreconciled += 1;
@@ -142,7 +136,7 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
       checkedInShiftsCount: workSummary.checkedInShiftsCount, adjustedShiftsCount: workSummary.adjustedShiftsCount,
       scheduledOnlyShiftsCount: workSummary.scheduledOnlyShiftsCount, leaveOffCount: workSummary.leaveOffCount,
       swappedOutCount: workSummary.swappedOutCount,
-      absentCount: workSummary.absentCount, lateCount: workSummary.lateCount, lateMinutesTotal: workSummary.lateMinutesTotal,
+      absentCount: workSummary.absentCount, lateCount: workSummary.lateCount, lateMinutesTotal: workSummary.lateMinutesTotal, lateFineVnd: r.lateFineVnd,
       shiftLogs: workSummary.shiftLogs, segments: r.segments,
       items: empItems.map((i) => ({ id: i.id, type: i.item_type, label: PAYROLL_ITEM_TYPE_LABELS[i.item_type], title: i.title, direction: i.direction, amount: i.total_amount_vnd })),
     });
@@ -152,7 +146,7 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
     const mDed = (existing?.manual_advance_deduct_vnd ?? 0) + (existing?.manual_kpi_deduct_vnd ?? 0) + (existing?.manual_uniform_deduct_vnd ?? 0);
     const finalGross = r.gross + mAdd, finalNet = Math.max(0, finalGross - r.deductions - r.advance - mDed);
     const dataHash = createHash('sha256')
-      .update(`${period.id}:${emp.id}:${emp.stage}:${emp.branch_id}:${r.primaryProfile?.id ?? ''}:${r.primaryProfile?.rate_type ?? ''}:${r.primaryProfile?.amount_vnd ?? 0}:${r.primaryProfile?.probation_percent ?? 0}:${finalGross}:${finalNet}:${mAdd}:${mDed}:${r.approvedHours}:${r.otHours}:${r.swapCount}:${r.paidSwapCount}:${r.swapPay}:${workSummary.lateCount}:${workSummary.leaveOffCount}:${emp.bank_name}:${emp.bank_account_number}:${adjustmentsJson}`)
+      .update(`${period.id}:${emp.id}:${emp.stage}:${emp.branch_id}:${r.primaryProfile?.id ?? ''}:${r.primaryProfile?.rate_type ?? ''}:${r.primaryProfile?.amount_vnd ?? 0}:${r.primaryProfile?.probation_percent ?? 0}:${finalGross}:${finalNet}:${mAdd}:${mDed}:${r.approvedHours}:${r.otHours}:${r.swapCount}:${r.paidSwapCount}:${r.swapPay}:${workSummary.lateCount}:${r.lateFineVnd}:${workSummary.leaveOffCount}:${emp.bank_name}:${emp.bank_account_number}:${adjustmentsJson}`)
       .digest('hex').slice(0, 16);
 
     const payload = {

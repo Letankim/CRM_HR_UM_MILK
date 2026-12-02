@@ -81,7 +81,9 @@ describe('Ops V5.2 — Mã PIN 6 số, đăng nhập 2 bước & bắt buộc đ
     const changed = await t.app.inject({ method: 'PUT', url: '/api/auth/password', headers, payload: { current_secret: '135790', new_secret: '246802', confirm_secret: '246802' } });
     expect(changed.statusCode).toBe(200);
     expect(changed.json().data.user.mustChangePin).toBe(false);
-    expect((await t.app.inject({ method: 'GET', url: '/api/my-attendance', headers })).statusCode).toBe(200);
+    expect((await t.app.inject({ method: 'GET', url: '/api/my-attendance', headers })).statusCode).toBe(401);
+    const rotatedCookie = (changed.headers['set-cookie'] as string[] | undefined)?.map((c) => c.split(';')[0]).join('; ') ?? cookie;
+    expect((await t.app.inject({ method: 'GET', url: '/api/my-attendance', headers: { ...web, cookie: rotatedCookie } })).statusCode).toBe(200);
 
     const reset = await t.app.inject({ method: 'PUT', url: `/api/admin/accounts/${user.id}`, headers: admin, payload: { version: t.db.users.get(user.id)!.version, secret: '112233' } });
     expect(reset.statusCode).toBe(200);

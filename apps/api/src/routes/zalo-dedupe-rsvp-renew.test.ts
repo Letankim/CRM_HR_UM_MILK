@@ -28,11 +28,11 @@ describe('Tài khoản Zalo không bị lưu trùng & tạo lại link xác nh�
     const ivRes = await t.app.inject({ method: 'POST', url: '/api/admin/interviews', headers: hr, payload: { candidate_id: candRes.json().data.id, interviewer_ids: ['hr'], scheduled_at: '2027-10-10T10:00:00+07:00', duration_minutes: 30 } });
     const ivId = ivRes.json().data.id as string;
 
-    const expired = createRsvpToken({ interviewId: ivId }, -1);
-    expect(verifyRsvpToken(expired)).toMatchObject({ valid: false, expired: true });
+    const expired = createRsvpToken({ interviewId: ivId }, -1, t.ctx.env.JWT_ACCESS_SECRET);
+    expect(verifyRsvpToken(expired, t.ctx.env.JWT_ACCESS_SECRET)).toMatchObject({ valid: false, expired: true });
     const auto = ensureInterviewRsvpUrl(t.ctx, ivId, 'cand', expired);
     expect(auto.renewed).toBe(true);
-    expect(verifyRsvpToken(auto.token).valid).toBe(true);
+    expect(verifyRsvpToken(auto.token, t.ctx.env.JWT_ACCESS_SECRET).valid).toBe(true);
     const reused = ensureInterviewRsvpUrl(t.ctx, ivId, 'cand', auto.token);
     expect(reused).toMatchObject({ renewed: false, token: auto.token });
 

@@ -126,9 +126,13 @@ describe('Kỳ lương 5 bước, Snapshot, Phiếu lương & Điều chỉnh (A
     const nv1 = empByCode('NV0001');
     const item = await t.app.inject({ method: 'POST', url: '/api/admin/payroll/items', headers: fin, payload: { period_id: periodId, employee_id: nv1.id, item_type: 'BONUS_KPI', title: 'Thưởng KPI tháng 10', quantity: 1, unit_amount_vnd: 200000 } });
     expect(item.statusCode).toBe(201);
-    for (const target of ['RECONCILE', 'APPROVED']) {
+    const adm = await t.loginHeaders('admin');
+    for (const target of ['RECONCILE', 'APPROVED'] as const) {
       const latest = t.db.payPeriods.get(periodId)!;
-      const tr = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${periodId}/transition`, headers: fin, payload: { version: latest.version, target_status: target } });
+      if (target === 'APPROVED') {
+        expect((await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${periodId}/transition`, headers: fin, payload: { version: latest.version, target_status: target } })).statusCode).toBe(403);
+      }
+      const tr = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${periodId}/transition`, headers: target === 'APPROVED' ? adm : fin, payload: { version: latest.version, target_status: target } });
       expect(tr.statusCode).toBe(200);
     }
     const locked = await t.app.inject({ method: 'POST', url: '/api/admin/payroll/items', headers: fin, payload: { period_id: periodId, employee_id: nv1.id, item_type: 'BONUS_KPI', title: 'Thưởng sau duyệt', unit_amount_vnd: 100000 } });
@@ -199,7 +203,7 @@ describe('Kỳ lương 5 bước, Snapshot, Phiếu lương & Điều chỉnh (A
     const zeroRes = await t.app.inject({ method: 'POST', url: '/api/admin/employees', headers: hr, payload: { full_name: 'Phạm Không Giờ', phone_number: '0901000089', branch_id: branchId } });
     const newEmp = empRes.json().data as { id: string; employeeCode: string };
     const zeroEmp = zeroRes.json().data as { id: string; employeeCode: string };
-    await t.app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hr, payload: { employee_id: newEmp.id, branch_id: branchId, work_date: '2026-12-05', shift_code: 'CA_SANG', status: 'COMPLETED', day_type: 'WORK', scheduled_hours: 5 } });
+    await t.db.shiftAssignments.insert({ schedule_week_id: 'WK-2026-12', employee_id: newEmp.id, branch_id: branchId, work_date: '2026-12-05', shift_template_id: '', shift_code: 'CA_SANG', start_at: '07:00', end_at: '12:00', scheduled_hours: 5, status: 'COMPLETED', source: 'MANUAL', employee_stage: 'PROBATION', day_type: 'WORK', swapped_from_employee_id: '', replacement_for_employee_id: '', published_at: '', note: '', linked_assignment_id: '' }, 'hr');
     const dec = (await t.app.inject({ method: 'POST', url: '/api/admin/payroll/periods', headers: fin, payload: { name: 'Kỳ lương tháng 12/2026', from_date: '2026-12-01', to_date: '2026-12-31' } })).json().data as { id: string; unreconciled_records_count: number };
     expect(dec.unreconciled_records_count).toBe(1);
 
@@ -212,7 +216,8 @@ describe('Kỳ lương 5 bước, Snapshot, Phiếu lương & Điều chỉnh (A
     expect(decSnaps.find((s) => s.employeeCode === zeroEmp.employeeCode)).toMatchObject({ hasSalaryProfile: true, rateTypeLabel: 'Theo tháng (lương cứng)', rateVnd: 9000000, missingProfileShifts: 0 });
     const rec = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${dec.id}/transition`, headers: fin, payload: { target_status: 'RECONCILE', version: decAfter.version } });
     expect(rec.statusCode).toBe(200);
-    const app = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${dec.id}/transition`, headers: fin, payload: { target_status: 'APPROVED', version: rec.json().data.version } });
+    const adm = await t.loginHeaders('admin');
+    const app = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${dec.id}/transition`, headers: adm, payload: { target_status: 'APPROVED', version: rec.json().data.version } });
     expect(app.statusCode).toBe(200);
   });
 });

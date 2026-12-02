@@ -6,7 +6,7 @@ import { hashSecret } from '../auth/password.js';
 import { DEMO_PIN } from '../data/memory-seed.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { dayjs } from '../lib/time.js';
+import { dayjs, todayLocal, vnStartOfMonth } from '../lib/time.js';
 import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { queueAccountCreatedEmail, queueAccountUpdatedEmail, queuePromotionOfficialEmail } from '../services/action-email-dispatcher.js';
@@ -19,7 +19,7 @@ import { cascadeEmployeeBranchChange, syncAccountFromEmployee } from './account-
 import { buildEmployeeDossierSummary } from './employee-dossier-summary.js';
 import { cleanupProbationShiftsAfterOfficial, registerEmployeeContractRoutes } from './employee-contracts.routes.js';
 import { registerEmployeePromoteRoutes } from './employee-promote.routes.js';
-import { assertUniquePersonalIdentifiers, findLinkedUserForEmployee, mapEmployeeRecord } from './employee-mapper.js';
+import { assertUniquePersonalIdentifiers, findLinkedUserForEmployee, mapEmployeeRecord, maskEmployeeForPerms } from './employee-mapper.js';
 import { zSalaryProfileFields } from './salary-profile.schemas.js';
 
 const zUpdateEmployeeBody = z.object({
@@ -60,6 +60,7 @@ export async function employeeActionRoutes(app: FastifyInstance, ctx: AppContext
     assertBranchAccess(request, before.branch_id);
 
     const { version, phone_number, link_user_id, create_account, username, initial_pin, salary, ...rest } = body;
+    if (rest.branch_id && rest.branch_id !== before.branch_id) assertBranchAccess(request, rest.branch_id);
     if (salary) assertAmountInRange(salary.rate_type, salary.amount_vnd);
     const actorId = request.auth!.user.id;
     let phone = before.phone;
@@ -79,6 +80,12 @@ export async function employeeActionRoutes(app: FastifyInstance, ctx: AppContext
       excludeEmployeeId: id, excludeUserId: link_user_id || prevLinkedUser?.id || null,
     });
     const targetAccForPin = create_account && !prevLinkedUser ? undefined : (link_user_id === '' ? undefined : link_user_id ? ctx.db.users.get(link_user_id) : prevLinkedUser);
+    if (link_user_id && link_user_id !== '' && targetAccForPin && !isEmployeeRole(targetAccForPin.role) && !request.auth!.permissions.has('account.manage')) {
+      throw Errors.forbidden('Bạn không có quyền liên kết hồ sơ với tài khoản quản trị hoặc khối văn phòng');
+    }
+    if (initial_pin && targetAccForPin && !isEmployeeRole(targetAccForPin.role) && !request.auth!.permissions.has('account.manage')) {
+      throw Errors.forbidden('Bạn không có quyền đặt lại mật khẩu tài khoản quản trị hoặc khối văn phòng');
+    }
     if (initial_pin && (!targetAccForPin || isEmployeeRole(targetAccForPin.role)) && !PIN_REGEX.test(initial_pin)) throw Errors.fieldValidation('initial_pin', 'INVALID_FORMAT', 'Mã PIN đăng nhập phải gồm đúng 6 chữ số', '******');
     const pinHash = initial_pin && initial_pin.length >= 6 ? await hashSecret(initial_pin) : null;
     const pinPatch = pinHash ? { password_hash: pinHash, failed_login_count: 0, locked_until: '', must_change_pin: true } : {};
@@ -112,7 +119,7 @@ export async function employeeActionRoutes(app: FastifyInstance, ctx: AppContext
       const nextStdHours = salary.standard_hours_per_day ?? cur?.standard_hours_per_day;
       const changed = !cur || cur.rate_type !== salary.rate_type || cur.amount_vnd !== Math.round(salary.amount_vnd) || cur.probation_percent !== salary.probation_percent || cur.attendance_bonus_vnd !== salary.attendance_bonus_vnd || cur.meal_allowance_per_shift_vnd !== salary.meal_allowance_per_shift_vnd || cur.transport_allowance_vnd !== salary.transport_allowance_vnd || cur.responsibility_allowance_vnd !== salary.responsibility_allowance_vnd || cur.other_allowance_vnd !== salary.other_allowance_vnd || cur.ot_multiplier !== salary.ot_multiplier || cur.standard_work_days !== nextStdDays || cur.standard_hours_per_day !== nextStdHours;
       if (!cur) {
-        await createSalaryProfile(ctx, updated, { ...salary, effective_from: salary.effective_from || updated.probation_start || dayjs().startOf('month').format('YYYY-MM-DD'), change_reason: 'Thiết lập lương từ hồ sơ nhân sự', note: salary.note ?? '' }, actorId);
+        await createSalaryProfile(ctx, updated, { ...salary, effective_from: salary.effective_from || updated.probation_start || vnStartOfMonth(), change_reason: 'Thiết lập lương từ hồ sơ nhân sự', note: salary.note ?? '' }, actorId);
       } else if (changed && isProfileLocked(ctx.db, cur.id)) {
         const nextFrom = salary.effective_from && salary.effective_from > cur.effective_from ? salary.effective_from : (today() > cur.effective_from ? today() : dayjs(cur.effective_from).add(1, 'day').format('YYYY-MM-DD'));
         await createSalaryProfile(ctx, updated, { ...salary, standard_work_days: nextStdDays, standard_hours_per_day: nextStdHours, effective_from: nextFrom, change_reason: 'Điều chỉnh lương từ hồ sơ nhân sự', note: salary.note ?? '' }, actorId);
@@ -122,7 +129,7 @@ export async function employeeActionRoutes(app: FastifyInstance, ctx: AppContext
     }
     await runBackgroundSideEffect(async () => { await recalculateOpenPeriods(ctx, actorId); await ctx.audit.record(auditContext(request), { action: 'employee.update', entity: 'EMPLOYEES', entityId: id, before: { full_name: before.full_name, branch_id: before.branch_id, status: before.status, user_id: before.user_id }, after: { full_name: updated.full_name, branch_id: updated.branch_id, status: updated.status, user_id: updated.user_id } }); });
     if (before.branch_id !== updated.branch_id || before.status !== updated.status) ctx.realtime()?.broadcast(SocketEvents.SCHEDULE_PUBLISHED, { kind: 'EMPLOYEE_BRANCH_UPDATED', branchId: 'ALL', entityId: id });
-    return sendSuccess(request, 'Cập nhật hồ sơ nhân sự thành công', mapEmployeeRecord(updated, ctx));
+    return sendSuccess(request, 'Cập nhật hồ sơ nhân sự thành công', maskEmployeeForPerms(mapEmployeeRecord(updated, ctx), request.auth!.permissions));
   });
 
   app.delete('/api/admin/employees/:id', { preHandler: requirePermission('employee.manage') }, async (request) => {
@@ -133,21 +140,28 @@ export async function employeeActionRoutes(app: FastifyInstance, ctx: AppContext
     assertBranchAccess(request, before.branch_id);
     const actorId = request.auth!.user.id;
     await ctx.db.employees.softDelete(id, body.version ?? before.version, actorId);
+    const linkedUser = findLinkedUserForEmployee(before, ctx) ?? (before.user_id ? ctx.db.users.get(before.user_id) : undefined);
+    if (linkedUser && (linkedUser.employee_id === before.employee_code || linkedUser.employee_id === before.id)) {
+      await ctx.db.users.update(linkedUser.id, linkedUser.version, { employee_id: '' }, actorId);
+    }
     await runBackgroundSideEffect(async () => { await recalculateOpenPeriods(ctx, actorId); await ctx.audit.record(auditContext(request), { action: 'employee.delete', entity: 'EMPLOYEES', entityId: id, before: { employee_code: before.employee_code, full_name: before.full_name } }); });
     return sendSuccess(request, `Đã xóa hồ sơ nhân sự ${before.full_name} (${before.employee_code})`, { id });
   });
 
   app.post('/api/admin/employees/bulk-action', { preHandler: requirePermission('employee.promote', 'employee.manage') }, async (request) => {
     await preloadEmployeePartitionStores(ctx.db);
-    const body = zBulkEmployeeActionBody.parse(request.body), effectiveDate = body.official_from || dayjs().format('YYYY-MM-DD');
+    const body = zBulkEmployeeActionBody.parse(request.body), effectiveDate = body.official_from || todayLocal();
+    if (body.action === 'DELETE' && !request.auth!.permissions.has('employee.manage')) throw Errors.forbidden('Bạn không có quyền xóa hàng loạt hồ sơ nhân sự');
+    if (body.action === 'PROMOTE_OFFICIAL' && !request.auth!.permissions.has('employee.promote')) throw Errors.forbidden('Bạn không có quyền xét chuyển chính thức hàng loạt');
     const actorId = request.auth!.user.id, actorName = request.auth!.user.username, processed: string[] = [], skipped: { id: string; reason: string }[] = [], promotedBefore: Employee[] = [];
     const empPatches: Parameters<typeof ctx.db.employees.batchUpdate>[0] = [], userPatches: Parameters<typeof ctx.db.users.batchUpdate>[0] = [];
     for (const item of body.items) {
       const emp = ctx.db.employees.get(item.id);
       if (!emp) { skipped.push({ id: item.id, reason: 'Không tồn tại' }); continue; }
-      if (body.action === 'DELETE') { empPatches.push({ id: emp.id, expectedVersion: emp.version, patch: { is_deleted: true } }); processed.push(emp.id); continue; }
+      assertBranchAccess(request, emp.branch_id);
+      if (body.action === 'DELETE') { empPatches.push({ id: emp.id, expectedVersion: item.version, patch: { is_deleted: true } }); const lu = findLinkedUserForEmployee(emp, ctx) ?? (emp.user_id ? ctx.db.users.get(emp.user_id) : undefined); if (lu && (lu.employee_id === emp.employee_code || lu.employee_id === emp.id)) userPatches.push({ id: lu.id, expectedVersion: lu.version, patch: { employee_id: '' } }); processed.push(emp.id); continue; }
       if (emp.stage === 'OFFICIAL') { skipped.push({ id: item.id, reason: 'Đã là nhân viên chính thức' }); continue; }
-      empPatches.push({ id: emp.id, expectedVersion: emp.version, patch: { stage: 'OFFICIAL', official_from: effectiveDate, employment_type: emp.employment_type === 'PROBATION' ? 'PART_TIME' : emp.employment_type, ...(body.note ? { note: body.note } : {}) } });
+      empPatches.push({ id: emp.id, expectedVersion: item.version, patch: { stage: 'OFFICIAL', official_from: effectiveDate, employment_type: emp.employment_type === 'PROBATION' ? 'PART_TIME' : emp.employment_type, ...(body.note ? { note: body.note } : {}) } });
       const u = findLinkedUserForEmployee(emp, ctx);
       if (u && u.role === 'THU_VIEC') userPatches.push({ id: u.id, expectedVersion: u.version, patch: { role: 'CHINH_THUC' } });
       promotedBefore.push(emp); processed.push(emp.id);

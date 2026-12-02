@@ -132,13 +132,14 @@ describe('Account Credential Email Queue & Completed Shift Attendance Detail', (
     const emp2 = t.db.employees.find((e) => e.id !== emp1.id)!;
     const branch = t.db.branches.get(emp1.branch_id)!;
 
+    const futureDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
     const createShiftRes = await t.app.inject({
       method: 'POST',
       url: '/api/admin/schedules',
       headers: hrHeaders,
       payload: {
         employee_id: emp1.id,
-        work_date: '2026-11-18',
+        work_date: futureDate,
         shift_code: 'CA_SANG',
         status: 'PUBLISHED',
         day_type: 'WORK',
@@ -148,11 +149,13 @@ describe('Account Credential Email Queue & Completed Shift Attendance Detail', (
     });
     expect(createShiftRes.statusCode).toBe(201);
     const shift = createShiftRes.json().data;
+    const ownerUser = t.db.users.find((u) => u.id === emp1.user_id || u.employee_id === emp1.employee_code)!;
+    const empHeaders = { cookie: (await t.login(ownerUser.phone || '0901000001', DEMO_PIN, 'employee')).cookie, 'x-umbm-client': 'web' };
 
     const checkInRes = await t.app.inject({
       method: 'POST',
       url: '/api/attendance/check',
-      headers: hrHeaders,
+      headers: empHeaders,
       payload: {
         assignment_id: shift.id,
         type: 'CHECK_IN',
@@ -167,7 +170,7 @@ describe('Account Credential Email Queue & Completed Shift Attendance Detail', (
     const checkOutRes = await t.app.inject({
       method: 'POST',
       url: '/api/attendance/check',
-      headers: hrHeaders,
+      headers: empHeaders,
       payload: {
         assignment_id: shift.id,
         type: 'CHECK_OUT',

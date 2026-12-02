@@ -4,7 +4,7 @@ import { Button, Col, Descriptions, Form, Input, Modal, Row, Select, Space, Tag 
 import type { FormInstance } from 'antd';
 import { CloseOutlined, LinkOutlined, SendOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { ROLE_OPTIONS } from '@umbm/shared';
+import { escapeHtmlText, ROLE_OPTIONS, sanitizeRichHtml } from '@umbm/shared';
 import { BaseDetailDrawer } from './BaseDetailDrawer';
 import { MediaAttachmentSection, useResolvedMediaAttachments } from './MediaAttachmentCards';
 
@@ -93,7 +93,7 @@ export function NotificationDetailDrawer({
           </Descriptions>
           <div
             style={{ padding: '14px 18px', border: '1px solid #E5E7EB', borderRadius: 4, background: '#FFFFFF', lineHeight: 1.7 }}
-            dangerouslySetInnerHTML={{ __html: record.detailHtml || `<p>${record.body}</p>` }}
+            dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(record.detailHtml || `<p>${escapeHtmlText(record.body)}</p>`) }}
           />
           <MediaAttachmentSection items={attachments} />
         </Space>

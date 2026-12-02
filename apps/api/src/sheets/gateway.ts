@@ -113,8 +113,6 @@ export class GoogleSheetsGateway implements SheetsGateway {
   async ensureTab(spreadsheetId: string, tab: string, headers: readonly string[]): Promise<void> {
     const titles = await this.getSheetTitles(spreadsheetId);
     if (titles.has(tab)) return;
-    titles.add(tab);
-
     let sheetId: number | undefined;
     try {
       const res = await withRetry(
@@ -123,11 +121,9 @@ export class GoogleSheetsGateway implements SheetsGateway {
       );
       sheetId = res.data.replies?.[0]?.addSheet?.properties?.sheetId ?? undefined;
     } catch (err) {
-      // Một request khác vừa tạo tab này — coi như thành công.
-      if (/already exists/i.test((err as Error).message)) return;
+      if (/already exists/i.test((err as Error).message)) { titles.add(tab); return; }
       throw err;
     }
-
     if (sheetId !== undefined) {
       await withRetry(
         () => this.sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ repeatCell: { range: { sheetId }, cell: { userEnteredFormat: { numberFormat: { type: 'TEXT' } } }, fields: 'userEnteredFormat.numberFormat' } }] } }),
@@ -138,6 +134,7 @@ export class GoogleSheetsGateway implements SheetsGateway {
       () => this.sheets.spreadsheets.values.update({ spreadsheetId, range: `${quoteTab(tab)}!A1`, valueInputOption: 'RAW', requestBody: { values: [[...headers]] } }),
       { onRetry: this.onRetry },
     );
+    titles.add(tab);
   }
 
   async updateRow(spreadsheetId: string, tab: string, row: number, values: string[]): Promise<void> {
@@ -155,6 +152,7 @@ export class GoogleSheetsGateway implements SheetsGateway {
 
 /** Gateway giả lập trong bộ nhớ — dùng cho unit test và chạy thử không cần Google. */
 export class InMemorySheetsGateway implements SheetsGateway {
+  readonly isInMemory = true;
   private readonly data = new Map<string, string[][]>();
   public calls = { read: 0, write: 0 };
 

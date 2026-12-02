@@ -5,11 +5,11 @@ import { UMBM_120_QUESTIONS, pickRandomExamQuestions } from '../data/test-bank-1
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
-import { auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { queueTestAssignedEmail } from '../services/action-email-dispatcher.js';
 import {
-  buildReviewItems, extractAttemptQuestionIds, isSameEmployee, parseRawQuestions, recoverSampledQuestions,
-  resolveAsgSampleSize, resolveBankSampleSize, resolveEmp, sampledQuestionsByAttemptId,
+  buildReviewItems, extractAttemptQuestionIds, isSameEmployee, parseRawQuestions, putSampledQuestions,
+  recoverSampledQuestions, resolveAsgSampleSize, resolveBankSampleSize, resolveEmp, sampledQuestionsByAttemptId,
   sanitizeQuestionList, sanitizeQuestions, zAssignTestBody, zDeleteVersionBody,
   zSubmitAttemptBody, zTestBankBody, zUpdateAssignmentBody, zUpdateTestBankBody,
 } from '../services/test-bank-helpers.js';
@@ -37,14 +37,16 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
     const q = (request.query ?? {}) as { include_answers?: string; refresh?: string };
     if (q.refresh === '1') await Promise.all([ctx.db.testBank.refreshIfIdle(), ctx.db.testAssignments.refreshIfIdle(), ctx.db.testAttempts.refreshIfIdle()]);
     await ensureDefaultTestBank(request.auth?.user.id ?? 'system');
-    const perms = request.auth?.permissions, canManage = Boolean(perms?.has('test.manage')), includeAnswers = canManage && q.include_answers === '1';
+    const perms = request.auth?.permissions, canManage = Boolean(perms?.has('test.manage') || perms?.has('system.config')), canReadEmp = Boolean(perms?.has('employee.read')), scope = request.auth!.branchScope;
+    const includeAnswers = Boolean(perms?.has('test.manage') && q.include_answers === '1');
+    const inScope = (branchId?: string, empId?: string) => isSameEmployee(ctx, request.auth?.user, empId || '') || (canReadEmp && (scope === 'ALL' || !branchId || scope.includes(branchId)));
     const tests = ctx.db.testBank.all().reverse().map((t) => {
       const safeList = sanitizeQuestions(t.questions_json);
       const qCount = safeList.length || t.total_questions || 1, sampleSize = resolveBankSampleSize(t, qCount);
       return { ...t, questions_json: includeAnswers ? t.questions_json : JSON.stringify(safeList), duration_min: t.duration_minutes, exam_sample_size: sampleSize, examSampleSize: sampleSize, questionsCount: qCount, staffGroupLabel: resolveStaffGroupLabel(ctx, t.staff_group, t.staff_group) };
     });
     const nowMs = Date.now();
-    const assignments = ctx.db.testAssignments.all().map((a, idx) => {
+    const assignments = ctx.db.testAssignments.all().filter((a) => canManage || inScope(a.branch_id, a.employee_id)).map((a, idx) => {
       const test = ctx.db.testBank.get(a.test_id), emp = resolveEmp(ctx, a.employee_id);
       const bankTotal = test ? (parseRawQuestions(test.questions_json).length || test.total_questions || 1) : 1;
       const bankSample = test ? resolveBankSampleSize(test, bankTotal) : 1;
@@ -53,11 +55,12 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
       const effectiveStatus = a.passed ? 'PASSED' : isOverdue ? 'OVERDUE' : a.status;
       return { ...a, status: effectiveStatus, isOverdue, assignment_code: `TEST-ASG-${idx + 1}`, testTitle: test?.title ?? a.test_id, testCode: test?.code ?? '', durationMinutes: test?.duration_minutes ?? 8, passPercent: test?.pass_percent ?? 80, bankQuestionsCount: bankTotal, exam_sample_size: sampleSize, examSampleSize: sampleSize, employeeName: emp?.full_name ?? a.employee_id, employeeCode: emp?.employee_code ?? '', isMine: isSameEmployee(ctx, request.auth?.user, a.employee_id) };
     }).reverse();
-    const attempts = ctx.db.testAttempts.all().filter((att) => Boolean(att.submitted_at)).reverse().map((att) => {
+    const attempts = ctx.db.testAttempts.all().filter((att) => Boolean(att.submitted_at)).reverse().filter((att) => canManage || inScope(resolveEmp(ctx, att.employee_id)?.branch_id, att.employee_id)).map((att) => {
       const test = ctx.db.testBank.get(att.test_id), emp = resolveEmp(ctx, att.employee_id), asg = ctx.db.testAssignments.get(att.assignment_id);
-      const revealCorrect = Boolean(canManage || asg?.passed || (asg && asg.attempts_used >= asg.max_attempts));
+      const isMine = isSameEmployee(ctx, request.auth?.user, att.employee_id);
+      const revealCorrect = Boolean(canManage || (isMine && (asg?.passed || (asg && asg.attempts_used >= asg.max_attempts))));
       const qList = recoverSampledQuestions(att.id, att.answers_json, parseRawQuestions(test?.questions_json), att.total_questions);
-      return { ...att, score_10: Math.round((att.score_percent / 10) * 10) / 10, testTitle: test?.title ?? att.test_id, testCode: test?.code ?? '', passPercent: test?.pass_percent ?? 80, employeeName: emp?.full_name ?? att.employee_id, employeeCode: emp?.employee_code ?? '', isMine: isSameEmployee(ctx, request.auth?.user, att.employee_id), reviewItems: buildReviewItems(qList, att.answers_json, revealCorrect) };
+      return { ...att, score_10: Math.round((att.score_percent / 10) * 10) / 10, testTitle: test?.title ?? att.test_id, testCode: test?.code ?? '', passPercent: test?.pass_percent ?? 80, employeeName: emp?.full_name ?? att.employee_id, employeeCode: emp?.employee_code ?? '', isMine, reviewItems: buildReviewItems(qList, att.answers_json, revealCorrect) };
     });
     return sendSuccess(request, 'Lấy ngân hàng đề thi, đợt giao bài và kết quả bài làm thành công', { tests, assignments, attempts });
   });
@@ -101,6 +104,7 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
     const resolvedEmps = empIds.map((rawEmpId) => {
       const emp = ctx.db.employees.get(rawEmpId) ?? ctx.db.employees.find((e) => e.employee_code === rawEmpId);
       if (!emp) throw Errors.notFound('Nhân sự', rawEmpId);
+      assertBranchAccess(request, emp.branch_id);
       return emp;
     });
     const now = nowIso(), closeAt = body.close_at || body.due_at || new Date(Date.now() + 3 * 86_400_000).toISOString(), actorId = request.auth!.user.id;
@@ -152,13 +156,13 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
 
   app.post('/api/tests/assignments/:id/start', { preHandler: requireAuth() }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const asg = ctx.db.testAssignments.get(id) ?? ctx.db.testAssignments.all()[0];
+    const asg = ctx.db.testAssignments.get(id);
     if (!asg) throw Errors.notFound('Đợt giao bài kiểm tra', id);
     const canManage = Boolean(request.auth?.permissions?.has('test.manage'));
     if (!canManage && !isSameEmployee(ctx, request.auth?.user, asg.employee_id)) throw Errors.forbidden('Chỉ nhân sự được giao bài kiểm tra này mới có quyền bắt đầu làm bài');
     if (asg.attempts_used >= asg.max_attempts) throw Errors.badRequest(`Bạn đã sử dụng hết số lần thi tối đa (${asg.max_attempts} lần) cho bài kiểm tra này`);
     if (asg.close_at && Date.now() > new Date(asg.close_at).getTime()) throw Errors.badRequest('Đợt giao bài kiểm tra này đã quá hạn nộp bài');
-    const test = ctx.db.testBank.get(asg.test_id) ?? ctx.db.testBank.all()[0];
+    const test = ctx.db.testBank.get(asg.test_id);
     if (!test) throw Errors.notFound('Đề kiểm tra', asg.test_id);
     if (test.status && test.status !== 'APPROVED') throw Errors.badRequest('Bộ đề kiểm tra này chưa được phê duyệt nên chưa thể bắt đầu làm bài');
     const allQuestions = parseRawQuestions(test.questions_json);
@@ -170,18 +174,21 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
     const durationLimitSec = test.duration_minutes * 60;
     const startedMs = Date.now(), expiresMs = startedMs + durationLimitSec * 1000;
     const attempt = await ctx.db.testAttempts.insert({ test_id: test.id, assignment_id: asg.id, employee_id: asg.employee_id, attempt_no: asg.attempts_used + 1, started_at: new Date(startedMs).toISOString(), expires_at: new Date(expiresMs).toISOString(), submitted_at: '', duration_seconds: 0, answers_json: JSON.stringify({ __sampled_ids: sampled.map((q) => q.id) }), correct_count: 0, total_questions: sampled.length || test.total_questions, score_percent: 0, passed: false, auto_submitted: false, client_ip: request.ip ?? '127.0.0.1' }, request.auth!.user.id);
-    sampledQuestionsByAttemptId.set(attempt.id, sampled);
+    putSampledQuestions(attempt.id, sampled);
     return reply.code(201), sendSuccess(request, `Đã bắt đầu làm bài (${sampled.length} câu hỏi ngẫu nhiên · ${test.duration_minutes} phút)`, { ...attempt, testTitle: test.title, testCode: test.code, durationMinutes: test.duration_minutes, durationLimitSeconds: durationLimitSec, passPercent: test.pass_percent, passScore10: SYSTEM_CONFIG.defaults.testPassScore10, questions: sanitizeQuestionList(sampled) });
   });
 
   app.post('/api/tests/attempts/:id/submit', { preHandler: requireAuth() }, async (request) => {
     const { id } = request.params as { id: string }, body = zSubmitAttemptBody.parse(request.body), attempt = ctx.db.testAttempts.get(id);
     if (!attempt) throw Errors.notFound('Lượt làm bài thi', id);
+    const canManage = Boolean(request.auth?.permissions?.has('test.manage'));
+    if (!canManage && !isSameEmployee(ctx, request.auth?.user, attempt.employee_id)) throw Errors.forbidden('Bạn chỉ được phép nộp bài kiểm tra của chính mình');
     if (attempt.submitted_at) throw Errors.badRequest('Bài làm này đã được nộp trước đó');
     const test = ctx.db.testBank.get(attempt.test_id);
     if (!test) throw Errors.notFound('Đề kiểm tra', attempt.test_id);
     const nowMs = Date.now(), isExpired = nowMs > new Date(attempt.expires_at).getTime() + 5_000;
     const questions = recoverSampledQuestions(attempt.id, attempt.answers_json, parseRawQuestions(test.questions_json));
+    sampledQuestionsByAttemptId.delete(attempt.id);
     const totalQ = questions.length || 1;
     let correct = 0;
     for (const q of questions) if (body.answers[q.id] !== undefined && String(body.answers[q.id]) === String(q.correct ?? q.answer ?? '0')) correct++;

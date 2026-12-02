@@ -22,6 +22,9 @@ export interface DataTableCardProps<TRecord extends { id: string }> {
   selectionPresets?: TableSelectionPreset<TRecord>[];
 }
 
+const EMPTY_ROWS: never[] = [];
+const EMPTY_ACTIONS: never[] = [];
+
 /**
  * Bảng dữ liệu chuẩn mẫu 3DO ADMIN:
  * - Tự động sinh cột NO (số thứ tự đậm + mã định danh in hoa monospace phía dưới).
@@ -30,7 +33,7 @@ export interface DataTableCardProps<TRecord extends { id: string }> {
  */
 export function DataTableCard<TRecord extends { id: string }>({
   columns,
-  dataSource = [],
+  dataSource = EMPTY_ROWS,
   meta,
   loading,
   codeExtractor,
@@ -38,7 +41,7 @@ export function DataTableCard<TRecord extends { id: string }>({
   onRowClick,
   emptyText = 'Không có dữ liệu phù hợp với bộ lọc hiện tại',
   selectable = true,
-  bulkActions = [],
+  bulkActions = EMPTY_ACTIONS,
   selectionPresets,
 }: DataTableCardProps<TRecord>) {
   const screens = Grid.useBreakpoint();
@@ -50,16 +53,21 @@ export function DataTableCard<TRecord extends { id: string }>({
 
   useEffect(() => {
     const validIds = new Set(dataSource.map((r) => r.id));
-    setSelectedRowKeys((prev) => prev.filter((k) => validIds.has(String(k))));
+    setSelectedRowKeys((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((k) => validIds.has(String(k)));
+      return next.length === prev.length ? prev : next;
+    });
   }, [dataSource]);
 
+  const metaPage = meta?.pagination?.page;
+  const metaPerPage = meta?.pagination?.per_page;
+  const metaTotal = meta?.pagination?.total;
   useEffect(() => {
-    if (meta?.pagination) {
-      setLocalPage(meta.pagination.page);
-      setLocalPerPage(meta.pagination.per_page);
-      setLocalTotal(meta.pagination.total);
-    }
-  }, [meta?.pagination]);
+    if (metaPage !== undefined) setLocalPage(metaPage);
+    if (metaPerPage !== undefined) setLocalPerPage(metaPerPage);
+    if (metaTotal !== undefined) setLocalTotal(metaTotal);
+  }, [metaPage, metaPerPage, metaTotal]);
 
   const selectedRows = useMemo(() => {
     const keySet = new Set(selectedRowKeys.map(String));

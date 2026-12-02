@@ -5,13 +5,14 @@ import type { AppContext } from '../context.js';
 import { AppError, Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
 import { auditContext, filterByBranch, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { formatGraceLabel, getShiftCheckoutWindow } from '../services/schedule-staffing-helper.js';
 import { getOperationSettings } from '../services/operations-settings.service.js';
 import { getVnNowDateAndHm } from '../services/shift-absent-scanner.js';
 import { healBranchConsistency, resolveEmployeeBranchId, resolveShiftTimeDetails } from './account-employee-sync.js';
+import { assertAttendanceCheckEligible, assertPhotoFileAuthorized } from './attendance-check-guard.js';
 import { buildPaginatedAttendanceSessions, buildShiftFolderName, calculateHaversineMeters, describePunctuality, formatLateFineTierLabel, loadAttendancePhotoBuffer, mapAttendanceEvent, migrateLegacyBase64Photos, parseHm, persistAttendancePhoto, queueAttendancePhotoDrivePatch, resolveShiftBasePayVnd } from './attendance-helpers.js';
 import { registerShiftAttendanceDetailRoute } from './attendance-shift-detail.js';
 import { registerAttendanceAdjustmentRoutes } from './attendance-adjustments.routes.js';
@@ -32,11 +33,13 @@ const zCheckInOutBody = z.object({
 export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
   registerShiftAttendanceDetailRoute(app, ctx);
   registerAttendanceAdjustmentRoutes(app, ctx);
-  app.get('/api/attendance/photos/:fileId', async (request, reply) => {
-    const { fileId } = request.params as { fileId: string }, buf = await loadAttendancePhotoBuffer(ctx, fileId);
+  app.get('/api/attendance/photos/:fileId', { preHandler: requireAuth() }, async (request, reply) => {
+    const { fileId } = request.params as { fileId: string };
+    assertPhotoFileAuthorized(ctx, request, fileId);
+    const buf = await loadAttendancePhotoBuffer(ctx, fileId);
     if (!buf) throw Errors.notFound('Ảnh điểm danh trên Google Drive', fileId);
     const mime = buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png' : buf[0] === 0x52 && buf[1] === 0x49 ? 'image/webp' : 'image/jpeg';
-    return reply.header('Content-Type', mime).header('Cache-Control', 'public, max-age=31536000, immutable').send(buf);
+    return reply.header('Content-Type', mime).header('Cache-Control', 'private, max-age=3600').header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox').send(buf);
   });
   app.get('/api/admin/attendance', { preHandler: requirePermission('attendance.read') }, async (request) => {
     void migrateLegacyBase64Photos(ctx); await runBackgroundSideEffect(() => healBranchConsistency(ctx));
@@ -114,16 +117,16 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
       }
     }
 
-    if (empRecord.stage === 'OFFICIAL' && body.pink_ratio_percent !== undefined && body.pink_ratio_percent < SYSTEM_CONFIG.defaults.pinkUniformMinRatioPercent) {
-      throw new AppError(400, 'BUSINESS_RULE_VIOLATION', `Tỷ lệ nhận diện đồng phục áo hồng (${body.pink_ratio_percent}%) chưa đạt ngưỡng tối thiểu ${SYSTEM_CONFIG.defaults.pinkUniformMinRatioPercent}% khung hình theo quy định nhân sự chính thức`);
-    }
     const existingEvents = [...eventStore.filter((e) => e.assignment_id === assign.id), ...ctx.db.attendanceEvents.filter((e) => e.assignment_id === assign.id)];
-    if (body.enforce_time_window || body.enforce_shift_state) {
+    const { isEmpRole, alreadyCredited } = assertAttendanceCheckEligible(ctx, request, {
+      assign, branch, empRecord, checkType, existingEvents, isSupportShift, photoBase64: body.photo_base64, pinkRatioPercent: body.pink_ratio_percent,
+    });
+    const effectiveEnforceState = body.enforce_shift_state || (isEmpRole && ctx.env.NODE_ENV !== 'test');
+    const allowOutOfBounds = isEmpRole ? false : body.record_out_of_bounds;
+    if (body.enforce_time_window || effectiveEnforceState) {
       const { todayStr, nowHm } = getVnNowDateAndHm(), diffFromStart = parseHm(nowHm) - parseHm(assign.start_at || '07:00');
       if (checkType === 'CHECK_IN' && assign.work_date === todayStr) {
-        if (diffFromStart < -SYSTEM_CONFIG.defaults.checkInOpenBeforeMinutes) {
-          throw Errors.badRequest(`Chưa đến giờ mở cổng điểm danh vào ca (chỉ mở trước giờ vào ca ${SYSTEM_CONFIG.defaults.checkInOpenBeforeMinutes} phút)`);
-        }
+        if (diffFromStart < -SYSTEM_CONFIG.defaults.checkInOpenBeforeMinutes) throw Errors.badRequest(`Chưa đến giờ mở cổng điểm danh vào ca (chỉ mở trước giờ vào ca ${SYSTEM_CONFIG.defaults.checkInOpenBeforeMinutes} phút)`);
         const hasInNow = existingEvents.some((e) => e.type === 'CHECK_IN');
         const isOffice = assign.shift_code === 'HANH_CHINH' || empRecord.staff_group === 'BACKOFFICE' || ['HR', 'FINANCE', 'MKT', 'ADMIN'].includes(request.auth!.user.role);
         if (!isOffice && !hasInNow && diffFromStart > SYSTEM_CONFIG.defaults.checkInAutoAbsentAfterHours * 60) {
@@ -132,46 +135,29 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
         }
       }
     }
-    if (body.enforce_shift_state) {
-      const user = request.auth!.user;
-      const myEmp = ctx.db.employees.find((e) => e.user_id === user.id || Boolean(user.employee_id && (e.employee_code === user.employee_id || e.id === user.employee_id)));
-      if (!myEmp || (assign.employee_id !== myEmp.id && assign.employee_id !== myEmp.employee_code)) throw Errors.forbidden('Ca làm việc này không thuộc lịch đăng ký / phân công của bạn, không được phép điểm danh');
-      const myBranch = findBranch(myEmp.branch_id);
-      if ((!myBranch || myBranch.id !== branch.id) && !isSupportShift) throw Errors.forbidden(`Bạn thuộc chi nhánh "${myBranch?.name ?? myEmp.branch_id}", chỉ được phép Vào/Ra ca tại đúng chi nhánh trực thuộc của mình`);
+    if (effectiveEnforceState) {
       const { todayStr, nowHm } = getVnNowDateAndHm(), win = getShiftCheckoutWindow(assign.work_date, assign.start_at || '07:00', assign.end_at || '12:00', todayStr, nowHm);
       const hasIn = existingEvents.some((e) => e.type === 'CHECK_IN'), hasOut = existingEvents.some((e) => e.type === 'CHECK_OUT');
       if (checkType === 'CHECK_IN' && !hasIn && win.isPastEnd) {
-        await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', assign.id, assign.version, { status: 'ABSENT', note: 'Quá giờ kết thúc ca chưa điểm danh — Tự động chuyển Vắng mặt' }, assign.work_date, user.id);
+        await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', assign.id, assign.version, { status: 'ABSENT', note: 'Quá giờ kết thúc ca chưa điểm danh — Tự động chuyển Vắng mặt' }, assign.work_date, request.auth!.user.id);
         throw Errors.badRequest(`Ca làm việc (${assign.start_at || '07:00'} – ${assign.end_at || '12:00'}) đã qua giờ kết thúc ca (hiện tại ${nowHm}) mà chưa vào ca nên hệ thống đã khóa điểm danh và chuyển sang Vắng mặt. Vui lòng làm Phiếu bổ sung công để bù ca.`);
       }
-      if (checkType === 'CHECK_OUT' && hasIn && !hasOut && win.isCheckoutLocked) {
-        throw Errors.badRequest(`Ca làm việc (${assign.start_at || '07:00'} – ${assign.end_at || '12:00'}) đã quá thời hạn ${formatGraceLabel()} cho phép chấm công Ra ca sau khi hết ca (hạn chót ${win.graceDeadlineHm}, hiện tại ${nowHm}). Vui lòng gửi Phiếu lỗi chấm công Ra ca kèm ảnh minh chứng để HR duyệt.`);
-      }
-      if (checkType === 'CHECK_OUT' && hasIn && !hasOut && !win.isPastEnd && (assign.work_date > todayStr || nowHm < (assign.end_at || '12:00'))) {
-        throw Errors.badRequest(`Chưa đến giờ kết thúc ca (${assign.end_at || '12:00'}). Theo quy định không được Ra ca sớm — chỉ được chấm công Ra ca từ ${assign.end_at || '12:00'} đến ${win.graceDeadlineHm}.`);
-      }
-      if (assign.work_date !== todayStr && !(checkType === 'CHECK_OUT' && hasIn && !hasOut && win.isWithinCheckoutGrace)) {
-        throw Errors.fieldValidation('assignment_id', 'OUT_OF_RANGE', `Chỉ được phép điểm danh đúng ngày đăng ký ca (${dayjs(assign.work_date).format('DD/MM/YYYY')}). Hôm nay là ngày ${dayjs(todayStr).format('DD/MM/YYYY')}.`, assign.work_date);
-      }
-      if (checkType === 'CHECK_IN' && hasIn) throw Errors.badRequest('Ca làm việc này đã được điểm danh vào ca rồi');
-      if (checkType === 'CHECK_OUT' && !hasIn) throw Errors.badRequest('Vui lòng điểm danh vào ca trước khi điểm danh ra ca');
-      if (checkType === 'CHECK_OUT' && hasOut) throw Errors.badRequest('Ca làm việc này đã được điểm danh ra ca rồi');
+      if (checkType === 'CHECK_OUT' && hasIn && !hasOut && win.isCheckoutLocked) throw Errors.badRequest(`Ca làm việc (${assign.start_at || '07:00'} – ${assign.end_at || '12:00'}) đã quá thời hạn ${formatGraceLabel()} cho phép chấm công Ra ca sau khi hết ca (hạn chót ${win.graceDeadlineHm}, hiện tại ${nowHm}). Vui lòng gửi Phiếu lỗi chấm công Ra ca kèm ảnh minh chứng để HR duyệt.`);
+      if (checkType === 'CHECK_OUT' && hasIn && !hasOut && !win.isPastEnd && (assign.work_date > todayStr || nowHm < (assign.end_at || '12:00'))) throw Errors.badRequest(`Chưa đến giờ kết thúc ca (${assign.end_at || '12:00'}). Theo quy định không được Ra ca sớm — chỉ được chấm công Ra ca từ ${assign.end_at || '12:00'} đến ${win.graceDeadlineHm}.`);
+      if (assign.work_date !== todayStr && !(checkType === 'CHECK_OUT' && hasIn && !hasOut && win.isWithinCheckoutGrace)) throw Errors.fieldValidation('assignment_id', 'OUT_OF_RANGE', `Chỉ được phép điểm danh đúng ngày đăng ký ca (${dayjs(assign.work_date).format('DD/MM/YYYY')}). Hôm nay là ngày ${dayjs(todayStr).format('DD/MM/YYYY')}.`, assign.work_date);
     }
-    const distanceM = calculateHaversineMeters(body.lat, body.lng, branch.lat, branch.lng);
-    const withinRadius = distanceM <= branch.radius_m;
-    if (!withinRadius && !body.record_out_of_bounds) {
+    const distanceM = calculateHaversineMeters(body.lat, body.lng, branch.lat, branch.lng), withinRadius = distanceM <= branch.radius_m;
+    if (!withinRadius && !allowOutOfBounds) {
       const distLabel = distanceM >= 1000 ? `${(distanceM / 1000).toFixed(2).replace('.', ',')} km` : `${distanceM}m`;
       throw Errors.fieldValidation('lat', 'OUT_OF_RANGE', `Vị trí hiện tại cách ${branch.name} ${distLabel}, vượt quá bán kính cho phép (${branch.radius_m}m). Bạn bắt buộc phải có mặt đúng tại ${branch.name} để Vào/Ra ca (hoặc gửi Phiếu bổ sung công nếu thiết bị lỗi GPS).`, `${body.lat},${body.lng}`);
     }
     const accuracyOk = body.accuracy_m <= branch.max_accuracy_m, result = !withinRadius ? 'OUT_OF_BOUNDS' : !accuracyOk ? 'LOW_ACCURACY' : 'VALID';
-    const serverNow = nowIso(), serverDt = dayjs(serverNow), schedTime = checkType === 'CHECK_IN' ? assign.start_at : assign.end_at;
+    const serverNow = nowIso(), serverDt = dayjs(serverNow).tz(APP_TZ), schedTime = checkType === 'CHECK_IN' ? assign.start_at : assign.end_at;
     const checkWin = getShiftCheckoutWindow(assign.work_date, assign.start_at || '07:00', assign.end_at || '12:00', serverDt.format('YYYY-MM-DD'), serverDt.format('HH:mm'));
-    const lateMinutes = checkType === 'CHECK_IN' ? (body.enforce_shift_state ? checkWin.lateCheckInMinutes : Math.max(0, parseHm(serverDt.format('HH:mm')) - parseHm(schedTime))) : 0;
+    const lateMinutes = checkType === 'CHECK_IN' ? (effectiveEnforceState ? checkWin.lateCheckInMinutes : Math.max(0, parseHm(serverDt.format('HH:mm')) - parseHm(schedTime))) : 0;
     const earlyLeaveMinutes = checkType === 'CHECK_OUT' ? checkWin.earlyLeaveMinutes : 0;
-    const shiftPayVnd = resolveShiftBasePayVnd(ctx, empRecord, assign);
-    const fine = checkType === 'CHECK_IN' ? computeLateFine(lateMinutes, shiftPayVnd) : { tier: 'NONE' as const, fineVnd: 0 };
-    const punc = describePunctuality(checkType, lateMinutes, earlyLeaveMinutes);
-    const fineNote = checkType === 'CHECK_IN' && lateMinutes > 0 ? ` · ${formatLateFineTierLabel(lateMinutes, fine.tier, fine.fineVnd)}` : '';
+    const shiftPayVnd = resolveShiftBasePayVnd(ctx, empRecord, assign), fine = checkType === 'CHECK_IN' ? computeLateFine(lateMinutes, shiftPayVnd) : { tier: 'NONE' as const, fineVnd: 0 };
+    const punc = describePunctuality(checkType, lateMinutes, earlyLeaveMinutes), fineNote = checkType === 'CHECK_IN' && lateMinutes > 0 ? ` · ${formatLateFineTierLabel(lateMinutes, fine.tier, fine.fineVnd)}` : '';
     const shiftMeta = resolveShiftTimeDetails(ctx, assign.shift_code, assign.id, branch.id);
     const uploadedPhoto = await persistAttendancePhoto(ctx, { base64: body.photo_base64, employeeCode: empRecord.employee_code, checkType, workDate: assign.work_date, shiftFolder: buildShiftFolderName(shiftMeta.shiftLabel, assign.shift_code, assign.start_at, assign.end_at) });
 
@@ -183,8 +169,8 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
       photo_drive_file_id: uploadedPhoto.fileId, ip_address: request.ip, anomaly_flags_json: '[]', note: `${punc.punctualityLabel}${fineNote} · Khoảng cách GPS ${distanceM}m`,
     }, assign.work_date, request.auth!.user.id);
     uploadedPhoto.syncDrive?.(async (driveFileId) => { queueAttendancePhotoDrivePatch(ctx, created.id, driveFileId); });
-    if (checkType === 'CHECK_OUT' && assign.status !== 'COMPLETED') await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', assign.id, assign.version, { status: 'COMPLETED' }, assign.work_date, request.auth!.user.id);
-    if (checkType === 'CHECK_OUT' && result === 'VALID') {
+    if (checkType === 'CHECK_OUT' && result !== 'OUT_OF_BOUNDS' && assign.status !== 'COMPLETED') await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', assign.id, assign.version, { status: 'COMPLETED' }, assign.work_date, request.auth!.user.id);
+    if (checkType === 'CHECK_OUT' && result === 'VALID' && !alreadyCredited) {
       const curEmp = ctx.db.employees.get(empRecord.id);
       if (curEmp) await ctx.db.employees.update(curEmp.id, curEmp.version, { attendance_credit_points: (curEmp.attendance_credit_points ?? 0) + SYSTEM_CONFIG.defaults.adjustmentCreditPerValidShift }, request.auth!.user.id);
     }

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { clearDriveFolderCache, ensureFolderPath, type drive_v3 } from '@umbm/google';
 import { resolveRateLimitKey } from '../app.js';
+import { DEMO_PIN } from '../data/memory-seed.js';
 import { APP_TZ, dayjs } from '../lib/time.js';
 import { detectDueCatchUpBackup, resolveBackupTargets } from '../services/backup-targets.helper.js';
 import type { InMemorySheetsGateway } from '../sheets/gateway.js';
@@ -69,17 +70,22 @@ describe('Tối ưu tốc độ Upload Drive, Chịu tải đa nhân viên & Sao
 
   it('tách biệt hạn mức Rate-Limit cho từng nhân viên dùng chung Wi-Fi cửa hàng, chống ghi trùng Idempotency và gộp Batch ghi ID ảnh Drive', async () => {
     const sharedStoreIp = '203.113.188.10';
-    const keyAnon = resolveRateLimitKey({ ip: sharedStoreIp, headers: {} });
-    const keyEmp1 = resolveRateLimitKey({ ip: sharedStoreIp, headers: { authorization: 'Bearer tok_employee_01' } });
-    const keyEmp2 = resolveRateLimitKey({ ip: sharedStoreIp, headers: {}, cookies: { umbm_at: 'tok_employee_02' } });
+    const keyAnon = resolveRateLimitKey({ ip: sharedStoreIp });
+    const keySpoofed = resolveRateLimitKey({ ip: sharedStoreIp, auth: null });
+    const keyEmp1 = resolveRateLimitKey({ ip: sharedStoreIp, auth: { user: { id: 'emp_01' } } });
+    const keyEmp2 = resolveRateLimitKey({ ip: sharedStoreIp, auth: { user: { id: 'emp_02' } } });
     expect(keyAnon).toBe(`ip_${sharedStoreIp}`);
+    expect(keySpoofed).toBe(`ip_${sharedStoreIp}`);
     expect(keyEmp1).toMatch(/^usr_[0-9a-f]{16}$/);
     expect(keyEmp2).toMatch(/^usr_[0-9a-f]{16}$/);
     expect(keyEmp1).not.toBe(keyEmp2);
 
     const admin = await t.loginHeaders('admin');
-    const publishedAssign = t.db.shiftAssignments.find((a) => a.status === 'PUBLISHED');
+    const publishedAssign = t.db.shiftAssignments.find((a) => a.status === 'PUBLISHED' && !t.db.attendanceEvents.all().some((e) => e.assignment_id === a.id && e.type === 'CHECK_IN'));
     expect(publishedAssign).toBeDefined();
+    const empRow = t.db.employees.get(publishedAssign!.employee_id) ?? t.db.employees.find((e) => e.employee_code === publishedAssign!.employee_id)!;
+    const empUser = t.db.users.find((u) => u.id === empRow.user_id || u.employee_id === empRow.employee_code)!;
+    const empHeaders = { cookie: (await t.login(empUser.phone || '0901000001', DEMO_PIN, 'employee')).cookie, 'x-umbm-client': 'web' };
     const branch = t.db.branches.get(publishedAssign!.branch_id) ?? t.db.branches.all()[0]!;
 
     const idemKey = `idem_morning_rush_${Date.now()}`;
@@ -91,11 +97,11 @@ describe('Tối ưu tốc độ Upload Drive, Chịu tải đa nhân viên & Sao
       accuracy_m: 10,
       idempotency_key: idemKey,
     };
-    const firstCheck = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: admin, payload: checkPayload });
+    const firstCheck = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: empHeaders, payload: checkPayload });
     expect(firstCheck.statusCode).toBe(201);
     const firstId = firstCheck.json().data.id as string;
 
-    const retryCheck = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: admin, payload: checkPayload });
+    const retryCheck = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: empHeaders, payload: checkPayload });
     expect(retryCheck.statusCode).toBe(200);
     expect(retryCheck.json().data.id).toBe(firstId);
     expect(t.db.attendanceEvents.filter((e) => e.idempotency_key === idemKey)).toHaveLength(1);
@@ -104,10 +110,10 @@ describe('Tối ưu tốc độ Upload Drive, Chịu tải đa nhân viên & Sao
     const origLat = branch.lat, movedLat = Number((origLat + 0.02).toFixed(6));
     const updBranch = await t.app.inject({ method: 'PUT', url: `/api/admin/branches/${branch.id}`, headers: admin, payload: { version: branch.version, lat: movedLat } });
     expect(updBranch.statusCode).toBe(200);
-    const staleSubmit = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: admin, payload: { assignment_id: publishedAssign!.id, type: 'CHECK_OUT', lat: origLat, lng: branch.lng, accuracy_m: 10 } });
+    const staleSubmit = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: empHeaders, payload: { assignment_id: publishedAssign!.id, type: 'CHECK_OUT', lat: origLat, lng: branch.lng, accuracy_m: 10 } });
     expect(staleSubmit.statusCode).toBe(400);
     expect(staleSubmit.json().errors.details[0].code).toBe('OUT_OF_RANGE');
-    const freshSubmit = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: admin, payload: { assignment_id: publishedAssign!.id, type: 'CHECK_OUT', lat: movedLat, lng: branch.lng, accuracy_m: 10 } });
+    const freshSubmit = await t.app.inject({ method: 'POST', url: '/api/attendance/check', headers: empHeaders, payload: { assignment_id: publishedAssign!.id, type: 'CHECK_OUT', lat: movedLat, lng: branch.lng, accuracy_m: 10 } });
     expect(freshSubmit.statusCode).toBe(201);
     await t.app.inject({ method: 'PUT', url: `/api/admin/branches/${branch.id}`, headers: admin, payload: { version: updBranch.json().data.version, lat: origLat } });
 

@@ -95,7 +95,7 @@ describe('Hệ thống Phiếu hỗ trợ (Support Tickets) & Liên kết Thắc
     expect(createPeriod.statusCode).toBe(201);
     let period = createPeriod.json().data;
     for (const target of ['RECONCILE', 'APPROVED', 'PUBLISHED'] as const) {
-      const tr = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${period.id}/transition`, headers: financeHeaders, payload: { version: period.version, target_status: target } });
+      const tr = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${period.id}/transition`, headers: target === 'APPROVED' ? adminHeaders : financeHeaders, payload: { version: period.version, target_status: target } });
       expect(tr.statusCode).toBe(200);
       period = tr.json().data;
     }

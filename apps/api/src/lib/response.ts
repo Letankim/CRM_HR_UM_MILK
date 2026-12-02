@@ -142,7 +142,8 @@ export function formatZodError(error: ZodError, request: FastifyRequest): Valida
   return error.issues.map((issue) => {
     const field = issue.path.length > 0 ? issue.path.join('.') : 'payload';
     const code = inferValidationCode(field, issue);
-    const rejectedValue = issue.path.length > 0 ? getValueAtPath(source, issue.path) : (source ?? null);
+    const isSensitive = /(secret|password|pin|token|key)/i.test(field);
+    const rejectedValue = isSensitive ? '******' : (issue.path.length > 0 ? getValueAtPath(source, issue.path) : (source ?? null));
     return {
       field,
       code,

@@ -37,6 +37,11 @@ export async function pgReadRow(pool: pg.Pool, remote: SheetsGateway, spreadshee
     rowMode: 'array',
   });
   if (r.rowCount === 0) {
+    const pending = await pool.query(
+      `SELECT 1 FROM umbm_sheet_outbox WHERE spreadsheet_id = $1 AND tab_name = $2 AND status IN ('PENDING', 'FAILED') LIMIT 1`,
+      [spreadsheetId, tab],
+    );
+    if ((pending.rowCount ?? 0) > 0) return normalizeCellsWidth([], width);
     const all = await hydrateTabFromRemoteToPostgres(pool, remote, spreadsheetId, tab);
     return normalizeCellsWidth(all[row - 1] ?? [], width);
   }
@@ -46,18 +51,18 @@ export async function pgReadRow(pool: pg.Pool, remote: SheetsGateway, spreadshee
 export async function pgEnsureTab(pool: pg.Pool, spreadsheetId: string, tab: string, headers: readonly string[]): Promise<boolean> {
   const desc = resolvePgTableDescriptor(tab);
   const cleanHeaders = headers[0] === 'id' && headers.length >= desc.columns.length ? headers.map((h) => String(h ?? '')) : [...desc.columns];
-  const existing = await pool.query<{ hydrated_at: string | null; col0: string | null }>(
-    `SELECT hydrated_at, headers_json->>0 AS col0 FROM umbm_sheet_tabs WHERE spreadsheet_id = $1 AND tab_name = $2`,
+  const existing = await pool.query<{ col0: string | null }>(
+    `SELECT headers_json->>0 AS col0 FROM umbm_sheet_tabs WHERE spreadsheet_id = $1 AND tab_name = $2`,
     [spreadsheetId, tab],
   );
-  if ((existing.rowCount ?? 0) > 0 && existing.rows[0]?.hydrated_at && existing.rows[0]?.col0 === 'id') return false;
+  if ((existing.rowCount ?? 0) > 0 && existing.rows[0]?.col0 === 'id') return false;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(
       `INSERT INTO umbm_sheet_tabs (spreadsheet_id, tab_name, headers_json, row_count, hydrated_at, updated_at)
-       VALUES ($1, $2, $3::jsonb, 1, NOW(), NOW())
-       ON CONFLICT (spreadsheet_id, tab_name) DO UPDATE SET headers_json = EXCLUDED.headers_json, hydrated_at = COALESCE(umbm_sheet_tabs.hydrated_at, NOW()), updated_at = NOW()`,
+       VALUES ($1, $2, $3::jsonb, 1, NULL, NOW())
+       ON CONFLICT (spreadsheet_id, tab_name) DO UPDATE SET headers_json = EXCLUDED.headers_json, hydrated_at = umbm_sheet_tabs.hydrated_at, updated_at = NOW()`,
       [spreadsheetId, tab, JSON.stringify(cleanHeaders)],
     );
     await client.query(
@@ -69,8 +74,15 @@ export async function pgEnsureTab(pool: pg.Pool, spreadsheetId: string, tab: str
   } catch (e) { await client.query('ROLLBACK').catch(() => undefined); throw e; } finally { client.release(); }
 }
 
-export async function pgAppendRows(pool: pg.Pool, spreadsheetId: string, tab: string, rows: string[][]): Promise<number> {
+export async function pgAppendRows(pool: pg.Pool, remote: SheetsGateway, spreadsheetId: string, tab: string, rows: string[][]): Promise<number> {
   const desc = resolvePgTableDescriptor(tab);
+  const preMeta = await pool.query<{ hydrated_at: string | null }>(
+    `SELECT hydrated_at FROM umbm_sheet_tabs WHERE spreadsheet_id = $1 AND tab_name = $2`,
+    [spreadsheetId, tab],
+  );
+  if (preMeta.rowCount === 0 || !preMeta.rows[0]?.hydrated_at) {
+    await hydrateTabFromRemoteToPostgres(pool, remote, spreadsheetId, tab);
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -94,7 +106,7 @@ export async function pgAppendRows(pool: pg.Pool, spreadsheetId: string, tab: st
     await client.query(
       `INSERT INTO umbm_sheet_tabs (spreadsheet_id, tab_name, headers_json, row_count, hydrated_at, updated_at)
        VALUES ($1, $2, $3::jsonb, $4, NOW(), NOW())
-       ON CONFLICT (spreadsheet_id, tab_name) DO UPDATE SET headers_json = EXCLUDED.headers_json, row_count = $4, updated_at = NOW()`,
+       ON CONFLICT (spreadsheet_id, tab_name) DO UPDATE SET headers_json = EXCLUDED.headers_json, row_count = $4, hydrated_at = COALESCE(umbm_sheet_tabs.hydrated_at, NOW()), updated_at = NOW()`,
       [spreadsheetId, tab, JSON.stringify(headers), firstRow + rows.length - 1],
     );
     await client.query(

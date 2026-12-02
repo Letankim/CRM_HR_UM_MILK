@@ -4,7 +4,7 @@ import { evaluateOffWindow, isOfficeEmployeeSpec, REQUEST_STATUS_LABELS, ROLE_LA
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { dayjs, nowIso, vnDateOf, vnHmOf } from '../lib/time.js';
 import { requireAuth } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
@@ -30,8 +30,8 @@ const SHIFT_DEFAULT_HOURS: Record<string, { start: string; end: string; hours: n
   CA_TOI: { start: '17:00', end: '22:00', hours: 5 }, CA_HANH_CHINH: { start: '08:00', end: '17:30', hours: 8 }, HANH_CHINH: { start: '08:00', end: '17:30', hours: 8 },
 };
 function getVnDateAndHm(): { todayStr: string; nowHm: string } {
-  const vnNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-  return { todayStr: dayjs(vnNow).format('YYYY-MM-DD'), nowHm: dayjs(vnNow).format('HH:mm') };
+  const todayStr = vnDateOf(), nowHm = vnHmOf();
+  return { todayStr, nowHm };
 }
 
 export async function ensurePersonalProfile(ctx: AppContext, user: User): Promise<Employee> {

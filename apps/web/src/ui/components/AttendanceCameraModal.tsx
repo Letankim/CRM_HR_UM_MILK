@@ -23,10 +23,7 @@ interface Props {
   loading?: boolean; onClose: () => void; onConfirm: (payload: AttendanceCheckPayload, photoPreview: string) => void;
 }
 
-function parseHm(hm: string): number {
-  const [h, m] = (hm || '00:00').split(':').map((x) => Number(x) || 0);
-  return (h ?? 0) * 60 + (m ?? 0);
-}
+function parseHm(hm: string): number { const [h, m] = (hm || '00:00').split(':').map((x) => Number(x) || 0); return (h ?? 0) * 60 + (m ?? 0); }
 function formatDurationVi(mins: number): string {
   if (mins <= 0) return '0 phút';
   if (mins < 60) return `${mins} phút`;
@@ -54,7 +51,7 @@ export function evaluateShiftPunctuality(kind: 'CHECK_IN' | 'CHECK_OUT', nowHm: 
 }
 
 export function AttendanceCameraModal({ open, kind, shift, loading, onClose, onConfirm }: Props) {
-  const videoRef = useRef<HTMLVideoElement | null>(null), streamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null), streamRef = useRef<MediaStream | null>(null), cameraSessionRef = useRef(0);
   const [photoDataUrl, setPhotoDataUrl] = useState<string>(''), [pinkResult, setPinkResult] = useState<PinkUniformAnalysisResult | null>(null);
   const [uniformConfirmed, setUniformConfirmed] = useState(true), [cameraReady, setCameraReady] = useState(false), [cameraError, setCameraError] = useState<string | null>(null);
   const [coords, setCoords] = useState<AccurateCoords | null>(null), [locating, setLocating] = useState(false);
@@ -76,25 +73,27 @@ export function AttendanceCameraModal({ open, kind, shift, loading, onClose, onC
   const withinRadius = Boolean(coords && distanceM !== null && distanceM <= branchRadiusM && !branchMismatch);
 
   const stopStream = useCallback(() => {
+    cameraSessionRef.current += 1;
     if (streamRef.current) { streamRef.current.getTracks().forEach((t) => t.stop()); streamRef.current = null; }
+    if (videoRef.current) videoRef.current.srcObject = null;
     setCameraReady(false);
   }, []);
 
   const startCamera = useCallback(async () => {
-    stopStream();
-    setCameraError(null);
+    stopStream(); const session = cameraSessionRef.current; setCameraError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Trình duyệt hiện tại không hỗ trợ Camera trực tiếp. Chấm công bắt buộc phải chụp trực tiếp qua Camera (không cho phép tải ảnh từ máy).');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+      if (session !== cameraSessionRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
       streamRef.current = stream;
       if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => undefined); }
-      setCameraReady(true);
+      if (session === cameraSessionRef.current) setCameraReady(true);
     } catch {
-      setCameraReady(false);
-      setCameraError('Chưa cấp quyền Camera trên trình duyệt. Điểm danh bắt buộc phải chụp ảnh trực tiếp qua Camera (không cho phép chọn ảnh từ thiết bị). Vui lòng cho phép quyền Camera rồi bấm "Cấp quyền & Mở lại Camera".');
+      if (session !== cameraSessionRef.current) return;
+      setCameraReady(false); setCameraError('Chưa cấp quyền Camera trên trình duyệt. Điểm danh bắt buộc phải chụp ảnh trực tiếp qua Camera (không cho phép chọn ảnh từ thiết bị). Vui lòng cho phép quyền Camera rồi bấm "Cấp quyền & Mở lại Camera".');
     }
   }, [stopStream]);
 

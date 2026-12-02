@@ -46,9 +46,10 @@ describe('Phát hành phiếu lương, hiển thị Cổng Nhân viên & Gửi E
     expect(createRes.statusCode).toBe(201);
     let period = createRes.json().data;
 
+    const adm = await t.loginHeaders('admin');
     for (const target of ['RECONCILE', 'APPROVED', 'PUBLISHED'] as const) {
       const tr = await t.app.inject({
-        method: 'POST', url: `/api/admin/payroll/periods/${period.id}/transition`, headers: fin,
+        method: 'POST', url: `/api/admin/payroll/periods/${period.id}/transition`, headers: target === 'APPROVED' ? adm : fin,
         payload: { version: period.version, target_status: target },
       });
       expect(tr.statusCode).toBe(200);
@@ -60,7 +61,7 @@ describe('Phát hành phiếu lương, hiển thị Cổng Nhân viên & Gửi E
     expect(payslipMails.length).toBeGreaterThanOrEqual(2);
     expect(payslipMails.every((m) => !isSyntheticDemoEmail(m.to))).toBe(true);
     expect(payslipMails.some((m) => m.to === 'vothithuviec.real@gmail.com')).toBe(true);
-    expect(payslipMails.some((m) => m.to === '3do.service.veo@gmail.com')).toBe(true);
+    expect(payslipMails.some((m) => m.to === 'finance-notify-test@gmail.com')).toBe(true);
 
     // 1. Nhân viên Thử việc xem phiếu lương & thấy thông báo chuông
     const nv1Login = await t.login('0901000001', DEMO_PIN, 'employee');
@@ -185,37 +186,17 @@ describe('Phát hành phiếu lương, hiển thị Cổng Nhân viên & Gửi E
     const periodsRes = await t.app.inject({ method: 'GET', url: '/api/admin/payroll/periods', headers: fin });
     const pubPeriod = periodsRes.json().data.find((p: { name: string }) => p.name === 'Kỳ lương T10/2026');
     expect(pubPeriod).toBeTruthy();
-
-    const paidRes = await t.app.inject({
-      method: 'POST', url: `/api/admin/payroll/periods/${pubPeriod.id}/transition`, headers: fin,
-      payload: { version: pubPeriod.version, target_status: 'PAID', note: 'UNC-202610-99' },
-    });
+    const paidRes = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${pubPeriod.id}/transition`, headers: fin, payload: { version: pubPeriod.version, target_status: 'PAID', note: 'UNC-202610-99' } });
     expect(paidRes.statusCode).toBe(200);
     expect(paidRes.json().data.status).toBe('PAID');
     expect(paidRes.json().data.paid_by_name).toBe('Lê Thị Kế Toán');
-
     const slipsAfterPaid = t.db.payslips.filter((p) => p.period_id === pubPeriod.id && p.status !== 'REVISED');
     expect(slipsAfterPaid.every((p) => p.status === 'PAID')).toBe(true);
-
-    // Sau khi PAID: kể cả nhân sự chưa bấm xác nhận (NV0001) cũng bị khóa điều chỉnh & khóa gửi thắc mắc 100%
     const nv1ActiveSlip = slipsAfterPaid.find((p) => p.employee_code === 'NV0001')!;
-    const blockedPaidAdj = await t.app.inject({
-      method: 'POST', url: `/api/admin/payroll/payslips/${nv1ActiveSlip.id}/revisions`, headers: fin,
-      payload: { delta_vnd: 30000, reason: 'Thử điều chỉnh sau khi đã thanh toán' },
-    });
-    expect(blockedPaidAdj.statusCode).toBe(409);
-
-    const nv1Login = await t.login('0901000001', DEMO_PIN, 'employee');
-    const nv1Headers = { cookie: nv1Login.cookie, 'x-umbm-client': 'web' };
-    const blockedPaidDispute = await t.app.inject({
-      method: 'POST', url: `/api/me/payslips/${nv1ActiveSlip.id}/dispute`, headers: nv1Headers,
-      payload: { reason: 'Thử thắc mắc sau khi kỳ lương đã chi trả' },
-    });
-    expect(blockedPaidDispute.statusCode).toBe(409);
-
-    const resendRes = await t.app.inject({
-      method: 'POST', url: `/api/admin/payroll/periods/${pubPeriod.id}/notify-payslips`, headers: fin,
-    });
+    expect((await t.app.inject({ method: 'POST', url: `/api/admin/payroll/payslips/${nv1ActiveSlip.id}/revisions`, headers: fin, payload: { delta_vnd: 30000, reason: 'Thử điều chỉnh sau khi đã thanh toán' } })).statusCode).toBe(409);
+    const nv1Headers = { cookie: (await t.login('0901000001', DEMO_PIN, 'employee')).cookie, 'x-umbm-client': 'web' };
+    expect((await t.app.inject({ method: 'POST', url: `/api/me/payslips/${nv1ActiveSlip.id}/dispute`, headers: nv1Headers, payload: { reason: 'Thử thắc mắc sau khi kỳ lương đã chi trả' } })).statusCode).toBe(409);
+    const resendRes = await t.app.inject({ method: 'POST', url: `/api/admin/payroll/periods/${pubPeriod.id}/notify-payslips`, headers: fin });
     expect(resendRes.statusCode).toBe(200);
     expect(resendRes.json().data.count).toBeGreaterThanOrEqual(3);
   });

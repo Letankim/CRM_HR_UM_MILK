@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { evaluatePreScreenScores14, normalizePhone, PRE_SCREEN_CRITERIA_14 } from '@umbm/shared';
@@ -171,22 +171,23 @@ export function scoreCandidateForm14(
   };
 }
 
-const RSVP_SECRET = process.env.JWT_SECRET || 'umbm-hr-rsvp-jwt-secret-v51';
+const resolveRsvpSecret = (secret?: string) => secret || process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'dev-rsvp-only';
 
-export function createRsvpToken(payload: { interviewId: string; candidateId?: string }, ttlDays = 7): string {
+export function createRsvpToken(payload: { interviewId: string; candidateId?: string }, ttlDays = 7, secret?: string): string {
   const exp = Math.floor(Date.now() / 1000) + ttlDays * 86_400;
   const headerB64 = Buffer.from('{"t":"J"}').toString('base64url');
   const bodyB64 = Buffer.from(JSON.stringify({ i: payload.interviewId || payload.candidateId || '', e: exp })).toString('base64url');
-  const sig = createHmac('sha256', RSVP_SECRET).update(`${headerB64}.${bodyB64}`).digest('base64url').slice(0, 16);
+  const sig = createHmac('sha256', resolveRsvpSecret(secret)).update(`${headerB64}.${bodyB64}`).digest('base64url').slice(0, 16);
   return `${headerB64}.${bodyB64}.${sig}`;
 }
 
-export function verifyRsvpToken(token: string): { valid: boolean; interviewId?: string; candidateId?: string; expired?: boolean } {
+export function verifyRsvpToken(token: string, secret?: string): { valid: boolean; interviewId?: string; candidateId?: string; expired?: boolean } {
   const parts = token.split('.');
   if (parts.length !== 3) return { valid: false };
   const [headerB64, bodyB64, sig] = parts as [string, string, string];
-  const fullSig = createHmac('sha256', RSVP_SECRET).update(`${headerB64}.${bodyB64}`).digest('base64url');
-  if (sig !== fullSig && sig !== fullSig.slice(0, 16)) return { valid: false };
+  const fullSig = createHmac('sha256', resolveRsvpSecret(secret)).update(`${headerB64}.${bodyB64}`).digest('base64url');
+  const eq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  if (!eq(sig, fullSig) && !eq(sig, fullSig.slice(0, 16))) return { valid: false };
   try {
     const data = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8')) as { interviewId?: string; i?: string; candidateId?: string; c?: string; exp?: number; e?: number };
     const exp = data.exp ?? data.e;

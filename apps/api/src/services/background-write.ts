@@ -1,4 +1,7 @@
 import { AppError } from '../lib/errors.js';
+import { requestScopeStorage } from '../sheets/table-store-codec.js';
+
+const inFlightBackgroundTasks = new Set<Promise<unknown>>();
 
 /**
  * Tiện ích cho các tác vụ TỰ ĐỒNG BỘ chạy ngầm (đồng bộ chi nhánh, quét ca vắng mặt, ghi audit/thông báo):
@@ -34,9 +37,39 @@ export function singleFlight<K extends object, T>(registry: WeakMap<K, Promise<T
  * - Khi vận hành thực tế (Google Sheets / Render), tách chạy ngầm để trả phản hồi tức thì cho nhân viên.
  */
 export async function runBackgroundSideEffect(task: () => Promise<unknown>): Promise<void> {
+  const runScoped = () => requestScopeStorage.run({ isEmployeeScope: false }, task);
   if (Boolean(process.env.VITEST)) {
-    await task();
+    await runScoped();
     return;
   }
-  void task().catch(() => undefined);
+  const job = runScoped()
+    .catch(() => undefined)
+    .finally(() => { inFlightBackgroundTasks.delete(job); });
+  inFlightBackgroundTasks.add(job);
+}
+
+export async function flushBackgroundSideEffects(timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (inFlightBackgroundTasks.size > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await Promise.race([
+      Promise.allSettled([...inFlightBackgroundTasks]),
+      new Promise<void>((resolve) => setTimeout(resolve, remaining)),
+    ]);
+  }
+}
+
+export async function loadDatabaseWithRetry(
+  load: () => Promise<void>,
+  isFatal: (err: unknown) => boolean,
+  onWarn?: (attempt: number, err: unknown) => void,
+): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { await load(); return; } catch (err) {
+      if (isFatal(err) || attempt >= 3) throw err;
+      onWarn?.(attempt, err);
+      await new Promise((r) => setTimeout(r, attempt === 1 ? 1000 : 3000));
+    }
+  }
 }
