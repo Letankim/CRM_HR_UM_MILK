@@ -54,7 +54,7 @@ export function PlannerEmployeeDayCell({
     const tagText = !isLocked && (offReq.status === 'PENDING' || offReq.status === 'DRAFT') ? 'Sẽ duyệt' : offReq.statusLabel;
     return (
       <Tooltip title={`${employeeName} · Đơn nghỉ OFF (${offReq.statusLabel})${offReq.reason ? ` · ${offReq.reason}` : ''}`}>
-        <div style={{ padding: '5px 6px', borderRadius: 4, background: '#FFF7ED', border: '1px solid #FDBA74', textAlign: 'center' }}>
+        <div style={{ padding: '5px 6px', borderRadius: 4, background: '#FFF7ED', border: '1px solid #FB923C', textAlign: 'center' }}>
           <div style={{ fontWeight: 700, fontSize: 12, color: '#C2410C' }}>Nghỉ OFF</div>
           <Tag color={offReq.status === 'APPROVED' ? 'green' : 'gold'} style={{ margin: '3px 0 0', borderRadius: 2, fontSize: 10, lineHeight: 1.25 }}>
             {tagText}

@@ -1,6 +1,6 @@
 'use client';
 
-import { EyeOutlined, PlusOutlined } from '@ant-design/icons';
+import { EyeOutlined } from '@ant-design/icons';
 import { Button, Flex, Space, Tag, Tooltip } from 'antd';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
 import type { MatrixOffRequest } from './schedule-matrix-grouping';
@@ -12,15 +12,15 @@ const LEGEND_ITEMS = {
     { key: 'done', label: 'Hoàn thành', bg: '#F0FDF4', border: '#86EFAC', color: '#15803D' },
     { key: 'draft', label: 'Chờ duyệt', bg: '#FFFBEB', border: '#FCD34D', color: '#B45309' },
     { key: 'abs', label: 'Vắng mặt', bg: '#FEF2F2', border: '#FECACA', color: '#B91C1C' },
-    { key: 'leave', label: 'Nghỉ OFF', bg: '#FFF7ED', border: '#FDBA74', color: '#C2410C' },
-    { key: 'off', label: 'OFF', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
+    { key: 'leave', label: 'Nghỉ OFF (Có đơn)', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
+    { key: 'off', label: 'OFF (Trống ca)', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
   ],
   planner: [
     { key: 'exist', label: 'Có ca (Đã có)', bg: '#F0FDF4', border: '#86EFAC', color: '#15803D' },
     { key: 'plan', label: 'Có ca (Dự kiến)', bg: '#EFF6FF', border: '#93C5FD', color: '#1D4ED8' },
     { key: 'cover', label: 'Có ca (Bù OFF)', bg: '#ECFEFF', border: '#67E8F9', color: '#0E7490' },
-    { key: 'leave', label: 'Nghỉ OFF', bg: '#FFF7ED', border: '#FDBA74', color: '#C2410C' },
-    { key: 'off', label: 'OFF', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
+    { key: 'leave', label: 'Nghỉ OFF (Có đơn)', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
+    { key: 'off', label: 'OFF (Trống ca)', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
   ],
 } as const;
 
@@ -64,7 +64,7 @@ export function ScheduleEmployeeDayCell({
           const isDone = item.status === 'COMPLETED';
           const isDraft = item.status === 'DRAFT';
           const bg = isLeave ? '#FFF7ED' : isAbsent ? '#FEF2F2' : isDone ? '#F0FDF4' : isDraft ? '#FFFBEB' : '#EFF6FF';
-          const bd = isLeave ? '#FDBA74' : isAbsent ? '#FECACA' : isDone ? '#86EFAC' : isDraft ? '#FCD34D' : '#93C5FD';
+          const bd = isLeave ? '#FB923C' : isAbsent ? '#FECACA' : isDone ? '#86EFAC' : isDraft ? '#FCD34D' : '#93C5FD';
           const textColor = isLeave ? '#C2410C' : isAbsent ? '#B91C1C' : isDone ? '#15803D' : isDraft ? '#B45309' : '#1D4ED8';
           const mainLabel = isLeave ? 'Nghỉ OFF' : isAbsent ? 'Vắng mặt' : 'Có ca';
           const subTag = isDraft
@@ -109,7 +109,7 @@ export function ScheduleEmployeeDayCell({
   if (offReq) {
     return (
       <Tooltip title={`${employeeName} · Đơn nghỉ OFF (${offReq.statusLabel})${offReq.reason ? ` · ${offReq.reason}` : ''}`}>
-        <div style={{ padding: '5px 6px', borderRadius: 4, background: '#FFF7ED', border: '1px solid #FDBA74', textAlign: 'center' }}>
+        <div style={{ padding: '5px 6px', borderRadius: 4, background: '#FFF7ED', border: '1px solid #FB923C', textAlign: 'center' }}>
           <div style={{ fontWeight: 700, fontSize: 12, color: '#C2410C' }}>Nghỉ OFF</div>
           {(offReq.status === 'PENDING' || offReq.status === 'DRAFT') && (
             <Tag color="gold" style={{ margin: '3px 0 0', borderRadius: 2, fontSize: 10, lineHeight: 1.25 }}>Chờ duyệt</Tag>
@@ -133,8 +133,7 @@ export function ScheduleEmployeeDayCell({
           color: '#64748B', fontSize: 12, fontWeight: 600, textAlign: 'center', cursor: canAssign ? 'pointer' : 'default',
         }}
       >
-        <span>OFF</span>
-        {canAssign && <PlusOutlined style={{ fontSize: 10, marginLeft: 4, color: '#94A3B8' }} />}
+        OFF
       </div>
     </Tooltip>
   );

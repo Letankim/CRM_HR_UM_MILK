@@ -41,7 +41,7 @@ export function useShiftTemplates(branchId?: string, enabled = true) {
     queryKey: ['shift-templates'],
     queryFn: () => api.get<ShiftTemplateItem[]>('/admin/shift-templates'),
     enabled,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
   });
 
   const activeAll = useMemo(
