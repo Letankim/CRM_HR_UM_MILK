@@ -222,4 +222,48 @@ describe('Approved CHECK_IN adjustment never fabricates CHECK_OUT or clones phot
       payload: { month_key: '' },
     });
   });
+
+  it('requires evidence image with updated message and accepts device-uploaded JPEG bytes on attendance adjustment', async () => {
+    const hrHeaders = await t.loginHeaders('hr');
+    const empUser = t.db.users.find((u) => u.role === 'CHINH_THUC' && Boolean(u.phone))!;
+    const empLogin = await t.login(empUser.phone, DEMO_PIN, 'employee');
+    const empHeaders = { cookie: empLogin.cookie, 'x-umbm-client': 'web' };
+    const myRes = await t.app.inject({ method: 'GET', url: '/api/my-attendance', headers: empHeaders });
+    const empId = myRes.json().data.profile.employeeId as string;
+
+    const workDate = '2026-12-16';
+    const shiftRes = await t.app.inject({
+      method: 'POST', url: '/api/admin/schedules', headers: hrHeaders,
+      payload: { employee_id: empId, work_date: workDate, shift_code: 'CA_TOI', status: 'PUBLISHED', day_type: 'WORK', scheduled_hours: 5 },
+    });
+    expect(shiftRes.statusCode).toBe(201);
+    const shiftId = shiftRes.json().data.id as string;
+
+    // 1. Missing evidence -> 400 with updated Vietnamese message mentioning tải ảnh minh chứng từ máy
+    const missingRes = await t.app.inject({
+      method: 'POST', url: '/api/admin/attendance/adjustments', headers: empHeaders,
+      payload: { employee_id: empId, assignment_id: shiftId, work_date: workDate, shift_code: 'CA_TOI', kind: 'FORGOT_CHECK_OUT', punch_type: 'CHECK_OUT', reason: 'Thiếu ảnh minh chứng' },
+    });
+    expect(missingRes.statusCode).toBe(400);
+    expect(missingRes.json().errors.details[0].field).toBe('evidence_photo_base64');
+    expect(missingRes.json().errors.details[0].message).toContain('tải ảnh minh chứng từ máy');
+
+    // 2. Uploaded JPEG payload (e.g. photo from device with attached info strip) -> 201 and retrievable bytes
+    const jpegBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(120, 0xab), Buffer.from([0xff, 0xd9])]);
+    const uploadRes = await t.app.inject({
+      method: 'POST', url: '/api/admin/attendance/adjustments', headers: empHeaders,
+      payload: {
+        employee_id: empId, assignment_id: shiftId, work_date: workDate, shift_code: 'CA_TOI',
+        kind: 'FORGOT_CHECK_OUT', punch_type: 'CHECK_OUT', reason: 'Quên Ra ca — tải ảnh minh chứng từ máy có khung thông tin',
+        evidence_photo_base64: `data:image/jpeg;base64,${jpegBytes.toString('base64')}`,
+      },
+    });
+    expect(uploadRes.statusCode).toBe(201);
+    const created = uploadRes.json().data;
+    expect(created.evidencePhotoUrl).toMatch(/^\/api\/attendance\/photos\//);
+
+    const imgRes = await t.app.inject({ method: 'GET', url: created.evidencePhotoUrl, headers: empHeaders });
+    expect(imgRes.statusCode).toBe(200);
+    expect(Buffer.compare(imgRes.rawPayload, jpegBytes)).toBe(0);
+  });
 });

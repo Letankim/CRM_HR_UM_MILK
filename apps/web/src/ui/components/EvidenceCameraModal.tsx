@@ -4,39 +4,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Flex, Modal, Space, Tag } from 'antd';
 import { CameraOutlined, CheckOutlined, ClockCircleOutlined, CloseOutlined, EnvironmentOutlined, ReloadOutlined, RetweetOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { renderEvidenceCanvasWithFooter, type EvidencePhotoMeta, type EvidenceWatermarkContext } from '@/lib/evidence-photo-watermark';
 import { getAccurateDeviceLocation, type AccurateCoords } from '@/lib/geolocation';
 
 export interface EvidenceCameraModalProps {
   open: boolean;
   watermarkTitle?: string;
+  watermarkContext?: EvidenceWatermarkContext;
   onClose: () => void;
-  onCapture: (jpegDataUrl: string) => void;
-}
-
-function stampEvidenceWatermark(canvas: HTMLCanvasElement, watermarkTitle: string, coords: AccurateCoords | null): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const w = canvas.width, h = canvas.height;
-  const barH = Math.max(76, Math.round(h * 0.15));
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-  ctx.fillRect(0, h - barH, w, barH);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.textAlign = 'left';
-  const titleFontPx = Math.max(14, Math.round(w * 0.024));
-  const subFontPx = Math.max(12, Math.round(w * 0.02));
-  ctx.font = `600 ${titleFontPx}px sans-serif`;
-  ctx.fillText(watermarkTitle || 'MINH CHỨNG BỔ SUNG CÔNG · CAMERA TRỰC TIẾP', 18, h - barH + Math.round(barH * 0.42));
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = `${subFontPx}px monospace`;
-  const gpsText = coords ? `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)} (±${coords.accuracy}m)` : 'Không xác định tọa độ GPS thiết bị';
-  ctx.fillText(`Chụp lúc: ${dayjs().format('DD/MM/YYYY HH:mm:ss')} · GPS: ${gpsText}`, 18, h - barH + Math.round(barH * 0.78));
+  onCapture: (jpegDataUrl: string, meta?: EvidencePhotoMeta) => void;
 }
 
 /**
- * Hộp thoại chụp ảnh minh chứng trực tiếp qua Camera (tự động đóng dấu thời gian chụp & tọa độ GPS lên ảnh như điểm danh).
- * Tuyệt đối không cho phép tải ảnh có sẵn từ máy tính hoặc thư viện thiết bị.
+ * Hộp thoại chụp ảnh minh chứng trực tiếp qua Camera (đính kèm khung thời gian, ca làm & GPS bên dưới ảnh).
  */
-export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }: EvidenceCameraModalProps) {
+export function EvidenceCameraModal({ open, watermarkTitle, watermarkContext, onClose, onCapture }: EvidenceCameraModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraSessionRef = useRef(0);
@@ -44,6 +26,7 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
+  const [capturedMeta, setCapturedMeta] = useState<EvidencePhotoMeta | null>(null);
   const [coords, setCoords] = useState<AccurateCoords | null>(null);
   const [locating, setLocating] = useState(false);
   const [nowStr, setNowStr] = useState(() => dayjs().format('DD/MM/YYYY HH:mm:ss'));
@@ -75,7 +58,7 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
     const session = cameraSessionRef.current;
     setCameraError('');
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Trình duyệt hiện tại không hỗ trợ mở luồng Camera trực tiếp. Hệ thống bắt buộc chụp ảnh trực tiếp qua Camera (không cho phép tải ảnh từ máy), vui lòng mở hệ thống trên trình duyệt Chrome / Safari có hỗ trợ Camera.');
+      setCameraError('Trình duyệt hiện tại chưa hỗ trợ mở luồng Camera trực tiếp. Vui lòng dùng Chrome / Safari có hỗ trợ Camera hoặc đóng cửa sổ này để dùng nút "Tải ảnh từ máy".');
       return;
     }
     try {
@@ -100,7 +83,7 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
       if (session === cameraSessionRef.current) setCameraReady(true);
     } catch {
       if (session !== cameraSessionRef.current) return;
-      setCameraError('Chưa cấp quyền truy cập Camera trên trình duyệt. Chấm công và Bù công bắt buộc phải chụp ảnh trực tiếp qua Camera (tuyệt đối không cho phép tải ảnh có sẵn từ thiết bị). Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ trình duyệt, bật quyền Camera rồi bấm nút bên dưới.');
+      setCameraError('Chưa cấp quyền truy cập Camera trên trình duyệt. Vui lòng bật quyền Camera rồi bấm thử lại, hoặc đóng cửa sổ này để chọn ảnh trực tiếp qua nút "Tải ảnh từ máy".');
     }
   }, [stopStream]);
 
@@ -108,10 +91,12 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
     if (!open) {
       stopStream();
       setPreviewUrl('');
+      setCapturedMeta(null);
       setCameraError('');
       return;
     }
     setPreviewUrl('');
+    setCapturedMeta(null);
     void startCamera(facingMode);
     void locateGps();
     const timer = setInterval(() => setNowStr(dayjs().format('DD/MM/YYYY HH:mm:ss')), 1000);
@@ -126,19 +111,18 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
     if (!video || !cameraReady || video.videoWidth <= 0) return;
     const rawW = video.videoWidth || 960;
     const rawH = video.videoHeight || 720;
-    const scale = Math.min(1, 1280 / Math.max(rawW, rawH));
-    const w = Math.max(640, Math.round(rawW * scale));
-    const h = Math.max(480, Math.round(rawH * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(video, 0, 0, w, h);
-    stampEvidenceWatermark(canvas, watermarkTitle || 'MINH CHỨNG BỔ SUNG CÔNG · CAMERA TRỰC TIẾP', coords);
-    setPreviewUrl(canvas.toDataURL('image/jpeg', 0.89));
+    const context: EvidenceWatermarkContext = watermarkContext ?? {
+      punchLabel: watermarkTitle || 'Minh chứng bổ sung công',
+      employeeLabel: 'Nhân sự',
+    };
+    const meta: EvidencePhotoMeta = {
+      source: 'CAMERA',
+      capturedAt: dayjs().format('DD/MM/YYYY HH:mm:ss'),
+      coords,
+      context,
+    };
+    setCapturedMeta(meta);
+    setPreviewUrl(renderEvidenceCanvasWithFooter(video, rawW, rawH, meta));
   };
 
   if (!open) return null;
@@ -150,7 +134,7 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
       destroyOnHidden
       centered
       width={560}
-      title={<span><CameraOutlined /> Chụp ảnh minh chứng trực tiếp (Đóng dấu Thời gian &amp; GPS)</span>}
+      title={<span><CameraOutlined /> Chụp ảnh minh chứng (Gắn Thời gian &amp; GPS bên dưới ảnh)</span>}
       footer={
         <Flex justify="space-between" align="center" gap={8} wrap="wrap" style={{ width: '100%' }}>
           <Button
@@ -164,8 +148,8 @@ export function EvidenceCameraModal({ open, watermarkTitle, onClose, onCapture }
             <Button icon={<CloseOutlined />} onClick={onClose}>Hủy bỏ</Button>
             {previewUrl ? (
               <>
-                <Button icon={<ReloadOutlined />} onClick={() => setPreviewUrl('')}>Chụp lại</Button>
-                <Button type="primary" icon={<CheckOutlined />} onClick={() => { onCapture(previewUrl); onClose(); }}>
+                <Button icon={<ReloadOutlined />} onClick={() => { setPreviewUrl(''); setCapturedMeta(null); }}>Chụp lại</Button>
+                <Button type="primary" icon={<CheckOutlined />} onClick={() => { onCapture(previewUrl, capturedMeta ?? undefined); onClose(); }}>
                   Xác nhận dùng ảnh này
                 </Button>
               </>

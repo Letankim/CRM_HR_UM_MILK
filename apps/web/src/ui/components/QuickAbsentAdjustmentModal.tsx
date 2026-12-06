@@ -164,7 +164,7 @@ export function QuickAbsentAdjustmentModal({
             </Descriptions.Item>
           </Descriptions>
           <Form form={form} layout="vertical">
-            <AdjustmentEvidenceFields evidenceRequired />
+            <AdjustmentEvidenceFields evidenceRequired shiftRecord={shift} />
             <Form.Item name="kind" label="Nguyên nhân sự cố" rules={[{ required: true, message: 'Vui lòng chọn nguyên nhân' }]}>
               <Select options={ADJUSTMENT_CAUSE_OPTIONS} />
             </Form.Item>
