@@ -118,7 +118,7 @@ export function mapAttendanceEvent(e: AttendanceEvent, ctx: AppContext) {
 export function buildPaginatedAttendanceSessions(
   ctx: AppContext,
   scopedEvents: readonly AttendanceEvent[],
-  query: { page?: number; per_page?: number; q?: string; branch_id?: string; shift_code?: string; status?: string; from_date?: string; to_date?: string },
+  query: { page?: number; per_page?: number; sort_by?: string; sort_order?: 'asc' | 'desc'; q?: string; branch_id?: string; shift_code?: string; status?: string; from_date?: string; to_date?: string },
 ) {
   const empByCode = new Map(ctx.db.employees.all().map((e) => [e.employee_code, e]));
   const sorted = [...scopedEvents].sort((a, b) => {
@@ -159,8 +159,8 @@ export function buildPaginatedAttendanceSessions(
   }
 
   const completedCount = rawSessions.filter((s) => s.isCompleted).length, inProgressCount = rawSessions.filter((s) => s.isInProgress).length, lateEarlyCount = rawSessions.filter((s) => s.isLateEarly).length;
-  const paged = paginateAndSort(rawSessions.reverse(), {
-    page: query.page, perPage: query.per_page ?? 15, maxPerPage: 500, defaultSortBy: 'work_date', defaultSortOrder: 'desc', allowedSortFields: ['work_date', 'server_time', 'employeeCode'],
+  const paged = paginateAndSort(rawSessions, {
+    page: query.page, perPage: query.per_page ?? 15, maxPerPage: 500, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'server_time', defaultSortOrder: 'desc', allowedSortFields: ['work_date', 'server_time', 'employeeCode'],
     q: query.q, searchExtractor: (s) => [s.employeeName, s.employeeCode, s.branchName, s.work_date, s.shiftLabel],
     filters: { branch_id: query.branch_id, shift_code: query.shift_code, status: query.status }, filterPredicates: { status: () => true },
   });

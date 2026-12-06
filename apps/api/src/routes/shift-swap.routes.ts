@@ -59,7 +59,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     const query = zWorkflowQuery.parse(request.query ?? {});
     const scoped = filterByBranch(request, ctx.db.shiftSwaps.all(), (s) => resolveEmployeeBranchId(ctx, s.requester_id, s.branch_id));
     const mapped = scoped.map((s) => enrichSwapKindLabel(ctx, s)).filter((s) => (!query.branch_id || query.branch_id === 'ALL' || s.branch_id === query.branch_id) && (!query.status || query.status === 'ALL' || s.status === query.status) && (!query.kind || query.kind === 'ALL' || s.kind === query.kind));
-    return sendPaginated(request, 'Lấy danh sách yêu cầu đổi ca / nhường ca thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'from_work_date', 'status'], q: query.q, searchExtractor: (i) => [i.swap_code, i.requesterName, i.peerName, i.reason], filters: { branch_id: query.branch_id, status: query.status, kind: query.kind } }));
+    return sendPaginated(request, 'Lấy danh sách yêu cầu đổi ca / nhường ca thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'from_work_date', 'status'], q: query.q, searchExtractor: (i) => [i.swap_code, i.requesterName, i.peerName, i.reason], filters: { branch_id: query.branch_id, status: query.status, kind: query.kind } }));
   });
 
   app.post('/api/admin/shift-swaps', { preHandler: requireAuth() }, async (request, reply) => {

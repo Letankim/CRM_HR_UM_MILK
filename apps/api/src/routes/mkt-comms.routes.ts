@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { STAFF_GROUP_LABELS } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
+import { sortNewestFirst } from '../lib/list-query.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
 import { auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
@@ -60,19 +61,19 @@ export async function mktCommsRoutes(app: FastifyInstance, ctx: AppContext) {
       return target === 'ALL' || branchScope.includes(target);
     });
     const allLogs = ctx.db.deliveryLogs.all().filter((l) => branchScope === 'ALL' || !l.branch_id || l.branch_id === 'ALL' || branchScope.includes(l.branch_id) || (u && l.recipient_user_id === u.id));
-    const campaigns = [...allCampaigns].reverse().map((c) => {
+    const campaigns = sortNewestFirst(allCampaigns, (c) => c.created_at).map((c) => {
       const cAncs = allAncs.filter((a) => a.campaign_id === c.id);
       return { ...c, campaign_code: c.code, channel: 'IN_APP', totalAnnouncements: cAncs.length, sentCount: cAncs.filter((a) => a.status === 'SENT').length, draftOrScheduledCount: cAncs.filter((a) => a.status !== 'SENT').length, creatorName: ctx.db.users.get(c.owner_id || c.created_by)?.display_name || 'Truyền thông MKT', isMine: Boolean(u && (c.created_by === u.id || c.owner_id === u.id)), canEdit: Boolean(u && canModify(u, c)) };
     });
-    const announcements = [...allAncs].reverse().filter((a) => !onlySent || a.status === 'SENT').map((a) => {
+    const announcements = sortNewestFirst(allAncs.filter((a) => !onlySent || a.status === 'SENT'), (a) => (a.sent_at && a.sent_at > a.created_at ? a.sent_at : a.created_at)).map((a) => {
       const camp = ctx.db.campaigns.get(a.campaign_id), logs = allLogs.filter((l) => l.announcement_id === a.id);
       let target = 'ALL';
       try { target = JSON.parse(a.audience_json || '{}').target || 'ALL'; } catch { target = 'ALL'; }
       return { ...a, announcement_code: a.code, campaignName: camp?.name || 'Thông báo độc lập', audience_target: target, audienceLabel: formatAudienceLabel(a.audience_scope || 'ALL', a.audience_json), mediaAttachments: resolveAnnouncementMediaAttachments(ctx, a.media_ids, u), creatorName: ctx.db.users.get(a.created_by)?.display_name || a.approved_by || 'Hệ thống', isMine: Boolean(u && (a.created_by === u.id || a.approved_by === u.username || a.approved_by === u.display_name)), canEdit: Boolean(u && canModify(u, a)), deliveredCount: logs.filter((l) => l.status === 'SENT').length, failedCount: logs.filter((l) => l.status === 'FAILED').length, readConfirmedCount: logs.filter((l) => Boolean(l.read_at || l.ack_at)).length };
     });
-    const mediaAssets = [...allMedia].reverse().map((m) => enrichMediaAsset(ctx, m, u, canModify));
-    const deliveryLogs = [...allLogs].reverse().map((l) => enrichDeliveryLog(ctx, l));
-    const policies = ctx.db.policies.all().reverse().map((p) => ({ ...p, value: p.value_json || '', description: p.title || p.key, content_html: p.note || '', creatorName: ctx.db.users.get(p.created_by)?.display_name || p.approved_by || 'Hệ thống' }));
+    const mediaAssets = sortNewestFirst(allMedia, (m) => m.created_at).map((m) => enrichMediaAsset(ctx, m, u, canModify));
+    const deliveryLogs = sortNewestFirst(allLogs, (l) => l.sent_at || l.created_at).map((l) => enrichDeliveryLog(ctx, l));
+    const policies = sortNewestFirst(ctx.db.policies.all(), (p) => p.created_at).map((p) => ({ ...p, value: p.value_json || '', description: p.title || p.key, content_html: p.note || '', creatorName: ctx.db.users.get(p.created_by)?.display_name || p.approved_by || 'Hệ thống' }));
     const acknowledgedCount = allLogs.filter((l) => Boolean(l.read_at || (l.ack_at && !l.ack_at.trim().startsWith('{')))).length;
     const dashboard = { runningCount: allAncs.filter((a) => a.status === 'SENT').length, draftCount: allAncs.filter((a) => a.status === 'DRAFT').length, scheduledCount: allAncs.filter((a) => a.status === 'SCHEDULED').length, failedCount: allAncs.filter((a) => a.status === 'FAILED').length + allLogs.filter((l) => l.status === 'FAILED').length, campaignCount: allCampaigns.length, activeCampaignsCount: allCampaigns.filter((c) => c.status === 'ACTIVE').length, acknowledgedCount, mediaCount: allMedia.length };
     return { dashboard, audienceGroups: buildAudienceGroups(branchScope), campaigns, announcements, mediaAssets, deliveryLogs, policies };

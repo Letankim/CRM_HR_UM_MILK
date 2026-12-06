@@ -43,8 +43,8 @@ export const withPeriodLabel = (ctx: AppContext, p: PayPeriod) => {
 };
 export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/api/admin/payroll/runs', { preHandler: requirePermission('payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay') }, async (request) => {
-    const runs = ctx.db.payPeriods.all().reverse().sort((a, b) => b.from_date.localeCompare(a.from_date)).map((p) => withPeriodLabel(ctx, p));
-    return sendSuccess(request, 'Lấy tổng quan kỳ lương thành công', { runs, items: ctx.db.payrollItems.all().reverse() });
+    const runs = [...ctx.db.payPeriods.all()].sort((a, b) => b.from_date.localeCompare(a.from_date) || b.created_at.localeCompare(a.created_at)).map((p) => withPeriodLabel(ctx, p));
+    return sendSuccess(request, 'Lấy tổng quan kỳ lương thành công', { runs, items: [...ctx.db.payrollItems.all()].sort((a, b) => b.created_at.localeCompare(a.created_at)) });
   });
 
   app.get('/api/admin/payroll/periods', { preHandler: requirePermission('payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay') }, async (request) => {

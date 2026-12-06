@@ -47,7 +47,7 @@ export function ScheduleShiftRegistrationsPane({
   const [searchInput, setSearchInput] = useState(''), debouncedQ = useDebouncedValue(searchInput, 400);
   const [branchId, setBranchId] = useState('ALL'), [source, setSource] = useState('ALL'), [page, setPage] = useState(1), [perPage, setPerPage] = useState(10);
 
-  const params = new URLSearchParams({ status: 'DRAFT', page: String(page), per_page: String(perPage), sort_by: 'workDate', sort_order: 'asc' });
+  const params = new URLSearchParams({ status: 'DRAFT', page: String(page), per_page: String(perPage), sort_by: 'created_at', sort_order: 'desc' });
   if (debouncedQ) params.set('q', debouncedQ);
   if (branchId !== 'ALL') params.set('branch_id', branchId);
   const q = useQuery({ queryKey: ['shift-registrations', params.toString()], queryFn: () => api.list<RowRec>(`/admin/schedules?${params.toString()}`) });

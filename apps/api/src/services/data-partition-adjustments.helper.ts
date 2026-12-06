@@ -1,5 +1,6 @@
 import type { AttendanceAdjustment, Employee } from '@umbm/shared';
 import type { AppContext } from '../context.js';
+import { sortNewestFirst } from '../lib/list-query.js';
 import { getEmployeePartitionMonths } from './data-partition-employee.helper.js';
 import { getPartitionStore } from './partition-write-router.js';
 
@@ -23,5 +24,5 @@ export async function loadCrossPartitionEmployeeAdjustments(
       if (isMine(a.employee_id) && !a.is_deleted) adjMap.set(a.id, a);
     }
   }
-  return Array.from(adjMap.values()).reverse();
+  return sortNewestFirst(Array.from(adjMap.values()), (a) => a.created_at);
 }

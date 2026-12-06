@@ -79,7 +79,7 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       .filter((r) => (!query.branch_id || query.branch_id === 'ALL' || resolveEmployeeBranchId(ctx, r.employee_id, r.branch_id) === query.branch_id) && (!query.status || query.status === 'ALL' || r.status === query.status) && (!query.from_date || r.leave_date >= query.from_date) && (!query.to_date || r.leave_date <= query.to_date));
     const lite = query.lite === '1' || query.lite === 'true';
     const mapped = mapFilteredLeaveRequests(ctx, branchFiltered, { lite, computeLeaveStaffing });
-    return sendPaginated(request, 'Lấy danh sách đơn đăng ký nghỉ OFF thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, maxPerPage: 500, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'leave_date', 'status'], q: query.q, searchExtractor: (i) => [i.request_code, i.employeeCode, i.employeeName, i.reason, i.leave_date], filters: { branch_id: query.branch_id, status: query.status } }));
+    return sendPaginated(request, 'Lấy danh sách đơn đăng ký nghỉ OFF thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, maxPerPage: 500, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'leave_date', 'status'], q: query.q, searchExtractor: (i) => [i.request_code, i.employeeCode, i.employeeName, i.reason, i.leave_date], filters: { branch_id: query.branch_id, status: query.status } }));
   });
 
   app.post('/api/admin/leave-requests', { preHandler: requireAuth() }, async (request, reply) => {

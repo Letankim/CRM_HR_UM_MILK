@@ -3,6 +3,7 @@ import { SYSTEM_CONFIG } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { UMBM_120_QUESTIONS, pickRandomExamQuestions } from '../data/test-bank-120.js';
 import { Errors } from '../lib/errors.js';
+import { sortNewestFirst } from '../lib/list-query.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
 import { assertBranchAccess, auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
@@ -40,13 +41,13 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
     const perms = request.auth?.permissions, canManage = Boolean(perms?.has('test.manage') || perms?.has('system.config')), canReadEmp = Boolean(perms?.has('employee.read')), scope = request.auth!.branchScope;
     const includeAnswers = Boolean(perms?.has('test.manage') && q.include_answers === '1');
     const inScope = (branchId?: string, empId?: string) => isSameEmployee(ctx, request.auth?.user, empId || '') || (canReadEmp && (scope === 'ALL' || !branchId || scope.includes(branchId)));
-    const tests = ctx.db.testBank.all().reverse().map((t) => {
+    const tests = sortNewestFirst(ctx.db.testBank.all(), (t) => t.created_at).map((t) => {
       const safeList = sanitizeQuestions(t.questions_json);
       const qCount = safeList.length || t.total_questions || 1, sampleSize = resolveBankSampleSize(t, qCount);
       return { ...t, questions_json: includeAnswers ? t.questions_json : JSON.stringify(safeList), duration_min: t.duration_minutes, exam_sample_size: sampleSize, examSampleSize: sampleSize, questionsCount: qCount, staffGroupLabel: resolveStaffGroupLabel(ctx, t.staff_group, t.staff_group) };
     });
     const nowMs = Date.now();
-    const assignments = ctx.db.testAssignments.all().filter((a) => canManage || inScope(a.branch_id, a.employee_id)).map((a, idx) => {
+    const assignments = sortNewestFirst(ctx.db.testAssignments.all().filter((a) => canManage || inScope(a.branch_id, a.employee_id)).map((a, idx) => {
       const test = ctx.db.testBank.get(a.test_id), emp = resolveEmp(ctx, a.employee_id);
       const bankTotal = test ? (parseRawQuestions(test.questions_json).length || test.total_questions || 1) : 1;
       const bankSample = test ? resolveBankSampleSize(test, bankTotal) : 1;
@@ -54,8 +55,8 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
       const isOverdue = !a.passed && a.status !== 'PASSED' && Boolean(a.close_at && nowMs > new Date(a.close_at).getTime());
       const effectiveStatus = a.passed ? 'PASSED' : isOverdue ? 'OVERDUE' : a.status;
       return { ...a, status: effectiveStatus, isOverdue, assignment_code: `TEST-ASG-${idx + 1}`, testTitle: test?.title ?? a.test_id, testCode: test?.code ?? '', durationMinutes: test?.duration_minutes ?? 8, passPercent: test?.pass_percent ?? 80, bankQuestionsCount: bankTotal, exam_sample_size: sampleSize, examSampleSize: sampleSize, employeeName: emp?.full_name ?? a.employee_id, employeeCode: emp?.employee_code ?? '', isMine: isSameEmployee(ctx, request.auth?.user, a.employee_id) };
-    }).reverse();
-    const attempts = ctx.db.testAttempts.all().filter((att) => Boolean(att.submitted_at)).reverse().filter((att) => canManage || inScope(resolveEmp(ctx, att.employee_id)?.branch_id, att.employee_id)).map((att) => {
+    }), (a) => a.created_at);
+    const attempts = sortNewestFirst(ctx.db.testAttempts.all().filter((att) => Boolean(att.submitted_at)), (att) => att.submitted_at || att.created_at).filter((att) => canManage || inScope(resolveEmp(ctx, att.employee_id)?.branch_id, att.employee_id)).map((att) => {
       const test = ctx.db.testBank.get(att.test_id), emp = resolveEmp(ctx, att.employee_id), asg = ctx.db.testAssignments.get(att.assignment_id);
       const isMine = isSameEmployee(ctx, request.auth?.user, att.employee_id);
       const revealCorrect = Boolean(canManage || (isMine && (asg?.passed || (asg && asg.attempts_used >= asg.max_attempts))));

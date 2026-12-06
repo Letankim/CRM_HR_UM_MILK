@@ -75,7 +75,7 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
       && (!query.experience_track || query.experience_track === 'ALL' || item.experience_track === query.experience_track),
     );
     return sendPaginated(request, 'Lấy danh sách lịch phỏng vấn thành công', paginateAndSort(items, {
-      page: query.page, perPage: query.per_page ?? 20, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
+      page: query.page, perPage: query.per_page ?? 20, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
       allowedSortFields: ['created_at', 'start_at', 'score', 'decision'], q: query.q,
       searchExtractor: (i) => [i.candidateName, i.candidateCode, i.candidatePhone, i.interviewerLabel, i.branchName, i.comment, i.experienceTrackLabel, i.zaloAccountName, i.candidate_zalo_id],
       filters: { branch_id: query.branch_id, status: query.status, decision: query.decision, experience_track: query.experience_track },

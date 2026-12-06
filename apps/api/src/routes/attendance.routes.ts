@@ -64,7 +64,7 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
   const handleGetEvents = async (request: Parameters<typeof sendPaginated>[0]) => {
     const query = zListQueryBase.parse(request.query ?? {});
     const scoped = filterByBranch(request, ctx.db.attendanceEvents.all(), (e) => resolveEmployeeBranchId(ctx, e.employee_id, e.branch_id));
-    const pageRes = paginateAndSort(scoped, { page: query.page, perPage: query.per_page, defaultSortBy: 'server_time', defaultSortOrder: 'desc', allowedSortFields: ['server_time', 'work_date', 'distance_m'], q: query.q, searchExtractor: (i) => { const emp = ctx.db.employees.get(i.employee_id); return [i.employee_id, emp?.employee_code, emp?.full_name, i.work_date, i.shift_code, i.result]; } });
+    const pageRes = paginateAndSort(scoped, { page: query.page, perPage: query.per_page, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'server_time', defaultSortOrder: 'desc', allowedSortFields: ['server_time', 'work_date', 'distance_m'], q: query.q, searchExtractor: (i) => { const emp = ctx.db.employees.get(i.employee_id); return [i.employee_id, emp?.employee_code, emp?.full_name, i.work_date, i.shift_code, i.result]; } });
     return sendPaginated(request, 'Lấy danh sách sự kiện chấm công thành công', { items: pageRes.items.map((e) => mapAttendanceEvent(e, ctx)), meta: pageRes.meta });
   };
   app.get('/api/admin/attendance/events', { preHandler: requirePermission('attendance.read', 'schedule.read') }, handleGetEvents);
