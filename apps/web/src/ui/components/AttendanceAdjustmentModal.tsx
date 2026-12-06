@@ -204,7 +204,7 @@ export function AttendanceAdjustmentModal({
           <Col xs={24} md={12}><Form.Item name="shift_code" label="Khung ca" rules={[{ required: true }]}><Select options={shiftOptions} disabled placeholder="Theo ca đã chọn" /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="kind" label="Nguyên nhân sự cố" rules={[{ required: true }]}><Select options={ADJUSTMENT_CAUSE_OPTIONS} /></Form.Item></Col>
         </Row>
-        <AdjustmentEvidenceFields />
+        <AdjustmentEvidenceFields shiftRecord={selectedShift} shiftOptions={shiftOptions} />
         <Row gutter={12}>
           <Col xs={12} md={watchedPunchType === 'CHECK_IN' ? 12 : 8}><Form.Item name="requested_check_in_at" label={watchedPunchType === 'CHECK_IN' ? 'Giờ Vào ca đề nghị xác nhận' : watchedPunchType === 'CHECK_OUT' ? 'Giờ Vào ca đã ghi nhận' : 'Giờ vào ca'} rules={[{ required: true }]}><TimeStringPicker disabled /></Form.Item></Col>
           <Col xs={12} md={watchedPunchType === 'CHECK_OUT' ? 16 : 8} style={{ display: watchedPunchType === 'CHECK_IN' ? 'none' : undefined }}><Form.Item name="requested_check_out_at" label={watchedPunchType === 'CHECK_OUT' ? 'Giờ Ra ca đề nghị xác nhận' : 'Giờ ra ca'} rules={[{ required: true }]}><TimeStringPicker disabled /></Form.Item></Col>

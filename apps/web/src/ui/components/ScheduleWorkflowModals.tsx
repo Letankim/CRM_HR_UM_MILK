@@ -151,7 +151,7 @@ export function ScheduleWorkflowModals({
             <Col xs={24} md={8}><Form.Item name="shift_code" label="Khung ca" rules={[{ required: true }]}><Select options={allShiftOptions} disabled placeholder="Theo ca đã chọn" /></Form.Item></Col>
             <Col xs={24} md={8}><Form.Item name="kind" label="Phân loại" rules={[{ required: true }]}><Select options={KIND_OPTIONS} /></Form.Item></Col>
           </Row>
-          <AdjustmentEvidenceFields evidenceRequired />
+          <AdjustmentEvidenceFields evidenceRequired shiftRecord={(selectedAdjAssign ? { ...selectedAdjAssign, branchName: branches.find((b) => b.id === selectedAdjAssign.branchId)?.name || '' } : null) as Record<string, unknown> | null} shiftOptions={allShiftOptions} />
           <Row gutter={12}>
             <Col xs={12} md={8}><Form.Item name="requested_check_in_at" label="Giờ vào ca"><TimeStringPicker disabled /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="requested_check_out_at" label="Giờ ra ca"><TimeStringPicker disabled /></Form.Item></Col>

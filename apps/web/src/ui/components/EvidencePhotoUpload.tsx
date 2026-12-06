@@ -1,8 +1,10 @@
 'use client';
 
-import { useState } from 'react';
-import { Button, Flex, Space, Tag, Typography } from 'antd';
-import { CameraOutlined, CheckCircleOutlined, DeleteOutlined } from '@ant-design/icons';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { App, Button, Flex, Space, Tag, Typography } from 'antd';
+import { CalendarOutlined, CameraOutlined, CheckCircleOutlined, ClockCircleOutlined, DeleteOutlined, EnvironmentOutlined, UploadOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
+import { formatFileSizeVi, processUploadedEvidenceImage, type EvidencePhotoMeta, type EvidenceWatermarkContext } from '@/lib/evidence-photo-watermark';
 import { computeCrispDimensions } from '@/lib/payroll-file-helpers';
 import { EvidenceCameraModal } from './EvidenceCameraModal';
 import { FancyboxImage } from './FancyboxPreview';
@@ -51,62 +53,129 @@ export interface EvidencePhotoUploadProps {
   onChange?: (value: string) => void;
   disabled?: boolean;
   watermarkTitle?: string;
+  watermarkContext?: EvidenceWatermarkContext;
 }
 
 /**
- * Ô chụp ảnh minh chứng trực tiếp qua Camera (không cho phép tải ảnh có sẵn từ máy tính / thư viện).
- * Tự động đóng dấu thời gian chụp và tọa độ GPS trực tiếp lên ảnh giống như điểm danh Vào/Ra ca.
+ * Ô chụp ảnh trực tiếp qua Camera hoặc tải ảnh minh chứng từ máy.
+ * Tự động gắn khung thông tin thời gian, nhân sự, ca làm và GPS ngay bên dưới ảnh.
  */
-export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle }: EvidencePhotoUploadProps) {
+export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle, watermarkContext }: EvidencePhotoUploadProps) {
+  const { message } = App.useApp();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [photoMeta, setPhotoMeta] = useState<EvidencePhotoMeta | null>(null);
+
+  useEffect(() => {
+    if (!value) setPhotoMeta(null);
+  }, [value]);
+
+  const effectiveContext: EvidenceWatermarkContext = watermarkContext ?? {
+    punchLabel: watermarkTitle || 'Minh chứng bổ sung công',
+    employeeLabel: 'Nhân sự',
+  };
+  const workDateVi = effectiveContext.workDate && /^\d{4}-\d{2}-\d{2}$/.test(effectiveContext.workDate)
+    ? dayjs(effectiveContext.workDate).format('DD/MM/YYYY')
+    : effectiveContext.workDate;
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProcessing(true);
+    try {
+      const { dataUrl, meta } = await processUploadedEvidenceImage(file, effectiveContext);
+      setPhotoMeta(meta);
+      onChange?.(dataUrl);
+      message.success('Đã tải ảnh minh chứng và đính kèm thông tin bên dưới ảnh');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh đã chọn');
+    } finally {
+      setProcessing(false);
+      e.target.value = '';
+    }
+  };
 
   return (
     <>
+      <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
       {value ? (
-        <Flex
-          align="center"
-          gap={12}
-          wrap="wrap"
-          style={{ border: '1px solid #E5E7EB', borderRadius: 4, background: '#F8FAFC', padding: 10 }}
-        >
-          <div style={{ width: 112, border: '1px solid #CBD5E1', borderRadius: 4, overflow: 'hidden', background: '#FFFFFF', flexShrink: 0 }}>
-            <FancyboxImage src={value} alt="Ảnh minh chứng Camera" caption="Ảnh chụp minh chứng trực tiếp (đã đóng dấu thời gian & tọa độ GPS)" height={84} />
+        <div style={{ border: '1px solid #CBD5E1', borderRadius: 4, overflow: 'hidden', background: '#FFFFFF' }}>
+          <div style={{ background: '#0F172A', borderBottom: '1px solid #E5E7EB' }}>
+            <FancyboxImage
+              src={value} alt="Ảnh minh chứng" height={152} objectFit="contain"
+              caption={`${effectiveContext.punchLabel} — ${effectiveContext.employeeLabel}${workDateVi ? ` (${workDateVi})` : ''}`}
+            />
           </div>
-          <Space direction="vertical" size={6} style={{ flex: 1, minWidth: 180 }}>
-            <Tag color="green" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>
-              Đã chụp ảnh minh chứng trực tiếp
-            </Tag>
-            <Flex gap={6} wrap="wrap">
-              <Button size="small" type="primary" ghost icon={<CameraOutlined />} disabled={disabled} onClick={() => setCameraOpen(true)}>
-                Chụp lại ảnh trực tiếp
-              </Button>
-              <Button size="small" danger icon={<DeleteOutlined />} disabled={disabled} onClick={() => onChange?.('')}>
-                Xóa ảnh
-              </Button>
-            </Flex>
-          </Space>
-        </Flex>
+          <div style={{ padding: '8px 10px', background: '#F8FAFC' }}>
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              <Flex gap={6} wrap="wrap" align="center">
+                {photoMeta?.source === 'UPLOAD' ? (
+                  <Tag color="blue" icon={<UploadOutlined />} style={{ margin: 0 }}>Đã tải ảnh từ máy</Tag>
+                ) : (
+                  <Tag color="green" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>Đã chụp ảnh trực tiếp</Tag>
+                )}
+                {Boolean(photoMeta?.fileSizeBytes) && (
+                  <Tag style={{ margin: 0 }}>{formatFileSizeVi(photoMeta?.fileSizeBytes)}</Tag>
+                )}
+              </Flex>
+              <div style={{ fontSize: 11.5, color: '#334155', lineHeight: 1.5 }}>
+                <div>
+                  <ClockCircleOutlined style={{ marginRight: 5, color: '#2563EB' }} />
+                  {photoMeta ? (
+                    <>
+                      <span>{photoMeta.source === 'UPLOAD' ? 'Tải lên lúc' : 'Chụp lúc'}: <strong>{photoMeta.capturedAt}</strong></span>
+                      {photoMeta.fileOriginalAt && (
+                        <span> · {photoMeta.fileOriginalSource === 'EXIF' ? 'Ảnh gốc (EXIF)' : 'Tệp gốc'}: {photoMeta.fileOriginalAt}</span>
+                      )}
+                    </>
+                  ) : 'Đã đính kèm khung thông tin thời gian, nhân sự và ca làm bên dưới ảnh'}
+                </div>
+                <div>
+                  <CalendarOutlined style={{ marginRight: 5, color: '#0D9488' }} />
+                  {[effectiveContext.punchLabel, effectiveContext.employeeLabel, effectiveContext.shiftLabel, workDateVi ? `Ngày ${workDateVi}` : '', effectiveContext.branchName].filter(Boolean).join(' · ')}
+                </div>
+                <div>
+                  <EnvironmentOutlined style={{ marginRight: 5, color: '#EA580C' }} />
+                  GPS: {photoMeta?.coords ? `${photoMeta.coords.lat.toFixed(5)}, ${photoMeta.coords.lng.toFixed(5)} (±${photoMeta.coords.accuracy}m)` : 'Chưa xác định'}
+                  {photoMeta?.fileName ? ` · Tệp: ${photoMeta.fileName}` : ''}
+                </div>
+              </div>
+              <Flex gap={6} wrap="wrap" style={{ marginTop: 2 }}>
+                <Button size="small" type="primary" ghost icon={<CameraOutlined />} disabled={disabled || processing} onClick={() => setCameraOpen(true)}>
+                  Chụp lại trực tiếp
+                </Button>
+                <Button size="small" icon={<UploadOutlined />} loading={processing} disabled={disabled} onClick={() => fileInputRef.current?.click()}>
+                  Chọn ảnh khác từ máy
+                </Button>
+                <Button size="small" danger icon={<DeleteOutlined />} disabled={disabled || processing} onClick={() => { setPhotoMeta(null); onChange?.(''); }}>
+                  Xóa ảnh
+                </Button>
+              </Flex>
+            </Space>
+          </div>
+        </div>
       ) : (
-        <div
-          style={{
-            border: '1px dashed #CBD5E1',
-            borderRadius: 4,
-            background: '#F8FAFC',
-            padding: '10px 12px',
-          }}
-        >
+        <div style={{ border: '1px dashed #CBD5E1', borderRadius: 4, background: '#F8FAFC', padding: '10px 12px' }}>
           <Flex gap={8} wrap="wrap" align="center">
-            <Button type="primary" icon={<CameraOutlined />} disabled={disabled} onClick={() => setCameraOpen(true)}>
+            <Button type="primary" icon={<CameraOutlined />} disabled={disabled || processing} onClick={() => setCameraOpen(true)}>
               Chụp ảnh trực tiếp
             </Button>
+            <Button icon={<UploadOutlined />} loading={processing} disabled={disabled} onClick={() => fileInputRef.current?.click()}>
+              Tải ảnh từ máy
+            </Button>
           </Flex>
+          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 11.5 }}>
+            Hỗ trợ JPG, PNG, WEBP (tối đa 12MB). Hệ thống tự động đính kèm thời gian, ca làm, nhân sự và GPS bên dưới ảnh.
+          </Typography.Text>
         </div>
       )}
       <EvidenceCameraModal
         open={cameraOpen}
         watermarkTitle={watermarkTitle}
+        watermarkContext={effectiveContext}
         onClose={() => setCameraOpen(false)}
-        onCapture={(dataUrl) => onChange?.(dataUrl)}
+        onCapture={(dataUrl, meta) => { setPhotoMeta(meta ?? null); onChange?.(dataUrl); }}
       />
     </>
   );
