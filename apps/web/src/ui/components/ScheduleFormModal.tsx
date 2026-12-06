@@ -34,7 +34,7 @@ interface ScheduleFormValues {
 }
 
 export interface ScheduleFormModalProps {
-  open: boolean; editing?: ScheduleAssignmentItem | null; presetDate?: string; presetShiftCode?: string;
+  open: boolean; editing?: ScheduleAssignmentItem | null; presetDate?: string; presetShiftCode?: string; presetEmployeeId?: string;
   employees: { value: string; label: string; branchId?: string }[];
   existingAssignments?: ScheduleAssignmentItem[];
   canEdit?: boolean; onClose: () => void;
@@ -50,7 +50,7 @@ function isTimeOverlap(aStart: string, aEnd: string, bStart: string, bEnd: strin
 }
 
 export function ScheduleFormModal({
-  open, editing, presetDate, presetShiftCode, employees, existingAssignments = [], canEdit = true, onClose, onViewAttendance,
+  open, editing, presetDate, presetShiftCode, presetEmployeeId, employees, existingAssignments = [], canEdit = true, onClose, onViewAttendance,
 }: ScheduleFormModalProps) {
   const [form] = Form.useForm<ScheduleFormValues>();
   const [quickAdjOpen, setQuickAdjOpen] = useState(false);
@@ -138,9 +138,9 @@ export function ScheduleFormModal({
       const validPresetShift = presetShiftCode && (targetDate > todayStr || !shiftOptions.find((s) => s.value === presetShiftCode && s.startTime <= nowHm)) ? presetShiftCode : undefined;
       const targetShift = validPresetShift || (targetDate === todayStr ? shiftOptions.find((s) => s.startTime > nowHm)?.value : undefined) || shiftOptions[0]?.value || 'CA_SANG';
       const firstFreeEmp = baseEmployees.find((e) => !existingAssignments.some((a) => a.employeeId === e.value && a.workDate === targetDate && a.shiftCode === targetShift));
-      form.setFieldsValue({ employee_id: firstFreeEmp?.value ?? baseEmployees[0]?.value, work_date: targetDate, shift_code: targetShift, status: 'PUBLISHED', day_type: 'WORK', scheduled_hours: hoursMap[targetShift] ?? 5 });
+      form.setFieldsValue({ employee_id: presetEmployeeId || firstFreeEmp?.value || baseEmployees[0]?.value, work_date: targetDate, shift_code: targetShift, status: 'PUBLISHED', day_type: 'WORK', scheduled_hours: hoursMap[targetShift] ?? 5 });
     }
-  }, [open, editing, presetDate, presetShiftCode]);
+  }, [open, editing, presetDate, presetShiftCode, presetEmployeeId]);
 
   const invalidateAll = () => ['schedules', 'attendance-sessions', 'attendance-sessions-count', 'attendance-all', 'my-attendance', 'nv-attendance', 'nv-schedules', 'payroll-periods', 'payroll-snapshots', 'payroll-reconcile'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
 
