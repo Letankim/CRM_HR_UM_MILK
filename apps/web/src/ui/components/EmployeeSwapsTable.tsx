@@ -40,9 +40,9 @@ export function usePeerSwapDecision({ empId, empCode, canSwapShift = true, onSuc
       return vars;
     },
     onSuccess: (vars) => {
-      const isDispatch = vars.rows.some((r) => r.kind === 'HR_DISPATCH');
+      const isDispatch = vars.rows.some((r) => r.kind === 'HR_DISPATCH'), isGive = !isDispatch && vars.rows.some((r) => r.kind === 'GIVE');
       message.success(vars.accept
-        ? (isDispatch ? 'Đã nhận ca điều phối khẩn cấp (+30.000đ). Lịch làm việc và bảng lương của bạn đã được cập nhật ngay lập tức.' : 'Đã xác nhận đồng ý. Lịch được cập nhật ngay hoặc chuyển HR duyệt nếu người nhận vượt 2 ca/ngày.')
+        ? (isDispatch ? 'Đã nhận ca điều phối khẩn cấp (+30.000đ). Lịch làm việc và bảng lương của bạn đã được cập nhật ngay lập tức.' : isGive ? 'Đã đồng ý nhận ca (+30.000đ). Lịch cập nhật ngay (+30k phụ cấp) hoặc chuyển HR duyệt nếu vượt 2 ca/ngày.' : 'Đã xác nhận đồng ý đổi ca. Lịch làm việc đã được cập nhật ngay.')
         : (isDispatch ? 'Đã từ chối ca điều phối khẩn cấp' : 'Đã từ chối yêu cầu nhường / đổi ca'));
       vars.clear?.(); onSuccess();
     },
@@ -54,15 +54,15 @@ export function usePeerSwapDecision({ empId, empCode, canSwapShift = true, onSuc
     if (eligible.length === 0) return;
     const single = eligible.length === 1 ? eligible[0] : null;
     const code = single ? String(single.swap_code || '') : '', requester = single ? String(single.requesterName || 'đồng nghiệp') : '';
-    const isSwap = single ? single.kind === 'SWAP' : false, isDispatch = single ? single.kind === 'HR_DISPATCH' : false;
+    const isSwap = single ? single.kind === 'SWAP' : false, isDispatch = single ? single.kind === 'HR_DISPATCH' : false, isGive = single ? single.kind === 'GIVE' : false;
     if (accept) {
       if (isDispatch && single) {
         const exp = getShiftExpiryInfo(single);
         if (exp.isPassed) { message.warning(`Ca làm việc này đã quá hạn nhận ca (${exp.label}), không thể nhận ca nữa`); return; }
       }
       promptDecision({
-        title: single ? (isDispatch ? `Nhận ca điều phối khẩn cấp (+30.000đ) — ${code}` : `${isSwap ? 'Đồng ý đổi ca 2 chiều' : 'Đồng ý nhận ca'} — ${code}`) : `Xác nhận nhận ${eligible.length} ca đã chọn`,
-        subtitle: single ? (isDispatch ? `Cần nhân sự làm thay · Ngày ${single.from_work_date ? dayjs(String(single.from_work_date)).format('DD/MM/YYYY') : '—'} · ${cleanShiftName(single.shiftLabel || single.from_shift_code)} · Phụ cấp: +30.000đ/ca` : `Yêu cầu từ ${requester} · Ngày ${single.from_work_date ? dayjs(String(single.from_work_date)).format('DD/MM/YYYY') : '—'} · ${cleanShiftName(single.shiftLabel || single.from_shift_code)}`) : undefined,
+        title: single ? (isDispatch ? `Nhận ca điều phối khẩn cấp (+30.000đ) — ${code}` : isGive ? `Đồng ý nhận ca (+30.000đ) — ${code}` : `${isSwap ? 'Đồng ý đổi ca 2 chiều' : 'Đồng ý nhận ca'} — ${code}`) : `Xác nhận nhận ${eligible.length} ca đã chọn`,
+        subtitle: single ? (isDispatch ? `Cần nhân sự làm thay · Ngày ${single.from_work_date ? dayjs(String(single.from_work_date)).format('DD/MM/YYYY') : '—'} · ${cleanShiftName(single.shiftLabel || single.from_shift_code)} · Phụ cấp: +30.000đ/ca` : `Yêu cầu từ ${requester} · Ngày ${single.from_work_date ? dayjs(String(single.from_work_date)).format('DD/MM/YYYY') : '—'} · ${cleanShiftName(single.shiftLabel || single.from_shift_code)}${isGive ? ' · Phụ cấp nhận ca: +30.000đ' : ''}`) : undefined,
         alertNode: isDispatch ? (
           <Alert type="success" showIcon message="Phụ cấp thưởng điều phối khẩn cấp: +30.000đ" description="Khi bấm xác nhận nhận ca, hệ thống sẽ thay thế trực tiếp bạn vào ca làm việc này trên lịch chính thức và tự động cộng +30.000đ vào kỳ lương sau khi hoàn thành ca." style={{ marginBottom: 12 }} />
         ) : renderWorkflowDecisionAlert('swap', eligible),
@@ -70,7 +70,7 @@ export function usePeerSwapDecision({ empId, empCode, canSwapShift = true, onSuc
         placeholder: isDispatch ? 'VD: Tôi sẵn sàng nhận ca này...' : 'Nhập ghi chú xác nhận (không bắt buộc)...',
         required: false, maxLength: 200,
         suggestions: isDispatch ? ['Tôi sẵn sàng nhận làm ca này', 'Đã sắp xếp thời gian để hỗ trợ chi nhánh'] : ['Đồng ý nhận ca hỗ trợ đồng nghiệp', 'Đã sắp xếp lịch cá nhân, đồng ý đổi ca'],
-        okText: single ? (isDispatch ? 'Nhận ca (+30k)' : isSwap ? 'Đồng ý đổi ca' : 'Đồng ý nhận ca') : `Đồng ý (${eligible.length})`,
+        okText: single ? (isDispatch ? 'Nhận ca (+30k)' : isGive ? 'Đồng ý nhận ca (+30k)' : 'Đồng ý đổi ca') : `Đồng ý (${eligible.length})`,
         onConfirm: async (note) => { await peerRespondMut.mutateAsync({ rows: eligible, accept: true, note, clear }); },
       });
       return;
@@ -198,7 +198,7 @@ export function EmployeeSwapsTable({
                   ...(fallbackPeer.canClaim(r) ? [
                     { key: 'claim', icon: <CheckCircleOutlined style={{ color: '#16A34A' }} />, label: 'Nhận ca (+30.000đ)', onClick: () => handleRespond([r], true) },
                   ] : canRespond(r) ? [
-                    { key: 'accept', icon: <CheckCircleOutlined style={{ color: '#16A34A' }} />, label: r.kind === 'SWAP' ? 'Đồng ý đổi ca' : 'Đồng ý nhận ca', onClick: () => handleRespond([r], true) },
+                    { key: 'accept', icon: <CheckCircleOutlined style={{ color: '#16A34A' }} />, label: r.kind === 'SWAP' ? 'Đồng ý đổi ca' : 'Đồng ý nhận ca (+30k)', onClick: () => handleRespond([r], true) },
                     { key: 'reject', icon: <CloseCircleOutlined />, danger: true, label: 'Từ chối', onClick: () => handleRespond([r], false) },
                   ] : []),
                   ...(canCancel(r) ? [{ key: 'cancel', icon: <StopOutlined />, danger: true, label: 'Hủy yêu cầu', onClick: () => confirmCancel([r]) }] : []),

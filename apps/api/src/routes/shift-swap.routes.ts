@@ -119,7 +119,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       requester_id: requester.id, peer_id: peer.id, from_assignment_id: from.id, to_assignment_id: isSwap ? to!.id : '', branch_id: from.branch_id, target_branch_id: '',
       from_work_date: from.work_date, from_shift_code: from.shift_code, to_work_date: isSwap ? to!.work_date : from.work_date, to_shift_code: isSwap ? to!.shift_code : from.shift_code,
       reason: body.reason, status: 'PENDING_PEER', has_conflict: false, staffing_valid: true, requested_at: nowIso(), peer_responded_at: '', peer_note: '',
-      decided_by: '', decision_reason: '', decided_at: '', allowance_eligible: false, allowance_amount_vnd: 0,
+      decided_by: '', decision_reason: '', decided_at: '', allowance_eligible: !isSwap, allowance_amount_vnd: isSwap ? 0 : SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd,
     }, from.work_date, actor.id);
     const reqAudit = auditContext(request);
     await notify(request, created, 'CREATED', `${requester.full_name} gửi yêu cầu ${isSwap ? 'đổi ca' : 'nhường ca'} (${created.swap_code}) cho bạn`, [peer.id], () => ctx.audit.record(reqAudit, { action: 'swap.create', entity: 'SHIFT_SWAPS', entityId: created.id, after: { swap_code: created.swap_code, kind: created.kind, requires_hr_approval: created.requires_hr_approval } }));
@@ -158,7 +158,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       await notify(request, waiting, 'PEER_RESPONDED', `Yêu cầu nhường ca ${before.swap_code} cần HR phê duyệt vì người nhận vượt 2 ca/ngày`, [before.requester_id], () => ctx.audit.record(reqAudit, { action: 'swap.peer_respond', entity: 'SHIFT_SWAPS', entityId: id, after: { status: waiting.status, requires_hr_approval: true, peer_note: body.peer_note } }));
       return sendSuccess(request, `Bạn đã đồng ý nhận ca. Vì sẽ làm ${evalRes.receiverCountAfter} ca trong ngày nên yêu cầu được chuyển HR phê duyệt.`, enrichSwapKindLabel(ctx, waiting));
     }
-    const allowance = { allowance_eligible: false, allowance_amount_vnd: 0 };
+    const isGive = before.kind === 'GIVE', giveAmt = SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd, allowance = isGive ? { allowance_eligible: true, allowance_amount_vnd: giveAmt } : { allowance_eligible: false, allowance_amount_vnd: 0 };
     const autoDecisionReason = body.peer_note ? `Đồng nghiệp đồng ý (${body.peer_note}) — tự động cập nhật lịch` : 'Đồng nghiệp đồng ý — tự động cập nhật lịch';
     const updated = await ctx.reconciliation.executeSaga({
       sagaKey: `swap-peer-apply-${id}-v${ver}`, operation: 'APPLY_SHIFT_SWAP', actorId: actor.id, initialContext: { swap: before }, resultSelector: (s) => s.swap,
@@ -169,8 +169,8 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     });
     const reqAudit = auditContext(request);
     await recalculateOpenPeriods(ctx, actor.id);
-    await notify(request, updated, 'DECIDED', `Yêu cầu ${before.swap_code} đã được đồng nghiệp đồng ý và cập nhật lịch chính thức`, [before.requester_id, before.peer_id], () => ctx.audit.record(reqAudit, { action: 'swap.peer_respond', entity: 'SHIFT_SWAPS', entityId: id, after: { status: updated.status, applied: true } }));
-    return sendSuccess(request, before.kind === 'SWAP' ? 'Đã đồng ý đổi ca — lịch của hai bạn đã được cập nhật ngay' : 'Đã nhận ca được nhường — ca đã được thêm vào lịch của bạn', enrichSwapKindLabel(ctx, updated));
+    await notify(request, updated, 'DECIDED', `Yêu cầu ${before.swap_code} đã được đồng nghiệp đồng ý và cập nhật lịch chính thức${isGive ? ` (+${giveAmt.toLocaleString('vi-VN')}đ)` : ''}`, [before.requester_id, before.peer_id], () => ctx.audit.record(reqAudit, { action: 'swap.peer_respond', entity: 'SHIFT_SWAPS', entityId: id, after: { status: updated.status, applied: true, allowance_amount_vnd: updated.allowance_amount_vnd } }));
+    return sendSuccess(request, before.kind === 'SWAP' ? 'Đã đồng ý đổi ca — lịch của hai bạn đã được cập nhật ngay' : `Đã nhận ca được nhường (+${giveAmt.toLocaleString('vi-VN')}đ) — ca đã được thêm vào lịch của bạn`, enrichSwapKindLabel(ctx, updated));
   };
   app.post('/api/admin/shift-swaps/:id/peer-respond', { preHandler: requireAuth() }, handlePeerOrClaim);
   app.post('/api/admin/shift-swaps/:id/claim', { preHandler: requireAuth() }, handlePeerOrClaim);

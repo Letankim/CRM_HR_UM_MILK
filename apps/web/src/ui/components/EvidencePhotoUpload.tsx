@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { App, Button, Flex, Space, Tag, Typography } from 'antd';
-import { CalendarOutlined, CameraOutlined, CheckCircleOutlined, ClockCircleOutlined, DeleteOutlined, EnvironmentOutlined, UploadOutlined } from '@ant-design/icons';
+import { App, Button, Flex, Tag } from 'antd';
+import { CameraOutlined, CheckCircleOutlined, DeleteOutlined, UploadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { formatFileSizeVi, processUploadedEvidenceImage, type EvidencePhotoMeta, type EvidenceWatermarkContext } from '@/lib/evidence-photo-watermark';
+import { processUploadedEvidenceImage, type EvidenceWatermarkContext } from '@/lib/evidence-photo-watermark';
 import { computeCrispDimensions } from '@/lib/payroll-file-helpers';
 import { EvidenceCameraModal } from './EvidenceCameraModal';
 import { FancyboxImage } from './FancyboxPreview';
@@ -65,10 +65,10 @@ export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle,
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [photoMeta, setPhotoMeta] = useState<EvidencePhotoMeta | null>(null);
+  const [photoSource, setPhotoSource] = useState<'CAMERA' | 'UPLOAD' | null>(null);
 
   useEffect(() => {
-    if (!value) setPhotoMeta(null);
+    if (!value) setPhotoSource(null);
   }, [value]);
 
   const effectiveContext: EvidenceWatermarkContext = watermarkContext ?? {
@@ -84,10 +84,10 @@ export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle,
     if (!file) return;
     setProcessing(true);
     try {
-      const { dataUrl, meta } = await processUploadedEvidenceImage(file, effectiveContext);
-      setPhotoMeta(meta);
+      const { dataUrl } = await processUploadedEvidenceImage(file, effectiveContext);
+      setPhotoSource('UPLOAD');
       onChange?.(dataUrl);
-      message.success('Đã tải ảnh minh chứng và đính kèm thông tin bên dưới ảnh');
+      message.success('Đã tải ảnh minh chứng thành công');
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh đã chọn');
     } finally {
@@ -107,53 +107,24 @@ export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle,
               caption={`${effectiveContext.punchLabel} — ${effectiveContext.employeeLabel}${workDateVi ? ` (${workDateVi})` : ''}`}
             />
           </div>
-          <div style={{ padding: '8px 10px', background: '#F8FAFC' }}>
-            <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Flex gap={6} wrap="wrap" align="center">
-                {photoMeta?.source === 'UPLOAD' ? (
-                  <Tag color="blue" icon={<UploadOutlined />} style={{ margin: 0 }}>Đã tải ảnh từ máy</Tag>
-                ) : (
-                  <Tag color="green" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>Đã chụp ảnh trực tiếp</Tag>
-                )}
-                {Boolean(photoMeta?.fileSizeBytes) && (
-                  <Tag style={{ margin: 0 }}>{formatFileSizeVi(photoMeta?.fileSizeBytes)}</Tag>
-                )}
-              </Flex>
-              <div style={{ fontSize: 11.5, color: '#334155', lineHeight: 1.5 }}>
-                <div>
-                  <ClockCircleOutlined style={{ marginRight: 5, color: '#2563EB' }} />
-                  {photoMeta ? (
-                    <>
-                      <span>{photoMeta.source === 'UPLOAD' ? 'Tải lên lúc' : 'Chụp lúc'}: <strong>{photoMeta.capturedAt}</strong></span>
-                      {photoMeta.fileOriginalAt && (
-                        <span> · {photoMeta.fileOriginalSource === 'EXIF' ? 'Ảnh gốc (EXIF)' : 'Tệp gốc'}: {photoMeta.fileOriginalAt}</span>
-                      )}
-                    </>
-                  ) : 'Đã đính kèm khung thông tin thời gian, nhân sự và ca làm bên dưới ảnh'}
-                </div>
-                <div>
-                  <CalendarOutlined style={{ marginRight: 5, color: '#0D9488' }} />
-                  {[effectiveContext.punchLabel, effectiveContext.employeeLabel, effectiveContext.shiftLabel, workDateVi ? `Ngày ${workDateVi}` : '', effectiveContext.branchName].filter(Boolean).join(' · ')}
-                </div>
-                <div>
-                  <EnvironmentOutlined style={{ marginRight: 5, color: '#EA580C' }} />
-                  GPS: {photoMeta?.coords ? `${photoMeta.coords.lat.toFixed(5)}, ${photoMeta.coords.lng.toFixed(5)} (±${photoMeta.coords.accuracy}m)` : 'Chưa xác định'}
-                  {photoMeta?.fileName ? ` · Tệp: ${photoMeta.fileName}` : ''}
-                </div>
-              </div>
-              <Flex gap={6} wrap="wrap" style={{ marginTop: 2 }}>
-                <Button size="small" type="primary" ghost icon={<CameraOutlined />} disabled={disabled || processing} onClick={() => setCameraOpen(true)}>
-                  Chụp lại trực tiếp
-                </Button>
-                <Button size="small" icon={<UploadOutlined />} loading={processing} disabled={disabled} onClick={() => fileInputRef.current?.click()}>
-                  Chọn ảnh khác từ máy
-                </Button>
-                <Button size="small" danger icon={<DeleteOutlined />} disabled={disabled || processing} onClick={() => { setPhotoMeta(null); onChange?.(''); }}>
-                  Xóa ảnh
-                </Button>
-              </Flex>
-            </Space>
-          </div>
+          <Flex justify="space-between" align="center" gap={6} wrap="wrap" style={{ padding: '8px 10px', background: '#F8FAFC' }}>
+            {photoSource === 'UPLOAD' ? (
+              <Tag color="blue" icon={<UploadOutlined />} style={{ margin: 0 }}>Đã tải ảnh từ máy</Tag>
+            ) : (
+              <Tag color="green" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>Đã chụp ảnh trực tiếp</Tag>
+            )}
+            <Flex gap={6} wrap="wrap">
+              <Button size="small" type="primary" ghost icon={<CameraOutlined />} disabled={disabled || processing} onClick={() => setCameraOpen(true)}>
+                Chụp lại trực tiếp
+              </Button>
+              <Button size="small" icon={<UploadOutlined />} loading={processing} disabled={disabled} onClick={() => fileInputRef.current?.click()}>
+                Chọn ảnh khác từ máy
+              </Button>
+              <Button size="small" danger icon={<DeleteOutlined />} disabled={disabled || processing} onClick={() => { setPhotoSource(null); onChange?.(''); }}>
+                Xóa ảnh
+              </Button>
+            </Flex>
+          </Flex>
         </div>
       ) : (
         <div style={{ border: '1px dashed #CBD5E1', borderRadius: 4, background: '#F8FAFC', padding: '10px 12px' }}>
@@ -165,9 +136,6 @@ export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle,
               Tải ảnh từ máy
             </Button>
           </Flex>
-          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 11.5 }}>
-            Hỗ trợ JPG, PNG, WEBP (tối đa 12MB). Hệ thống tự động đính kèm thời gian, ca làm, nhân sự và GPS bên dưới ảnh.
-          </Typography.Text>
         </div>
       )}
       <EvidenceCameraModal
@@ -175,7 +143,7 @@ export function EvidencePhotoUpload({ value, onChange, disabled, watermarkTitle,
         watermarkTitle={watermarkTitle}
         watermarkContext={effectiveContext}
         onClose={() => setCameraOpen(false)}
-        onCapture={(dataUrl, meta) => { setPhotoMeta(meta ?? null); onChange?.(dataUrl); }}
+        onCapture={(dataUrl) => { setPhotoSource('CAMERA'); onChange?.(dataUrl); }}
       />
     </>
   );

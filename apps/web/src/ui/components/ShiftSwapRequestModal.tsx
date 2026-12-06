@@ -106,7 +106,7 @@ export function ShiftSwapRequestModal({ open, employeeId, stage, canSwapShift, s
           type="info" showIcon style={{ marginBottom: 12 }}
           message={kind === 'SWAP'
             ? 'Chỉ áp dụng giữa 2 Nhân viên Chính thức cùng chi nhánh. Đồng nghiệp đồng ý là lịch được đổi ngay, không cần HR duyệt.'
-            : 'Chỉ được nhường ca cho Nhân viên Chính thức cùng chi nhánh. Nếu người nhận vượt 2 ca/ngày, yêu cầu sẽ chuyển HR duyệt.'}
+            : 'Chỉ được nhường ca cho Nhân viên Chính thức cùng chi nhánh. Người nhận ca được cộng phụ cấp +30.000đ/ca; nếu vượt 2 ca/ngày, yêu cầu sẽ chuyển HR duyệt.'}
         />
       )}
       <Form form={form} layout="vertical" disabled={!canSwap} initialValues={{ kind: 'GIVE' }} onValuesChange={(changed) => {

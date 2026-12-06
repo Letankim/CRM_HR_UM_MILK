@@ -166,11 +166,8 @@ export function ScheduleRequestDetailModal({ target, onClose, ...actions }: Sche
             </Descriptions.Item>
             <Descriptions.Item label="Ảnh minh chứng">
               {r.evidencePhotoUrl ? (
-                <div style={{ width: '100%', maxWidth: 320, border: '1px solid #E5E7EB', borderRadius: 4, overflow: 'hidden' }}>
-                  <div style={{ background: '#0F172A' }}><FancyboxImage src={String(r.evidencePhotoUrl)} alt="Ảnh minh chứng" caption={`Minh chứng ${String(r.adjustment_code || '')}`} height={150} objectFit="contain" /></div>
-                  <div style={{ padding: '6px 10px', background: '#F8FAFC', fontSize: 11.5, color: '#475569', borderTop: '1px solid #E5E7EB' }}>
-                    Gửi lúc {fmtTs(r.created_at)} · {cleanShiftName(r.shiftLabel || r.shift_code)} ({fmtDate(r.work_date)}) · Bấm ảnh để phóng to
-                  </div>
+                <div style={{ width: '100%', maxWidth: 320, background: '#0F172A', border: '1px solid #E5E7EB', borderRadius: 4, overflow: 'hidden' }}>
+                  <FancyboxImage src={String(r.evidencePhotoUrl)} alt="Ảnh minh chứng" caption={`Minh chứng ${String(r.adjustment_code || '')}`} height={150} objectFit="contain" />
                 </div>
               ) : <span style={{ color: '#64748B' }}>Không kèm ảnh minh chứng</span>}
             </Descriptions.Item>
