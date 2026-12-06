@@ -66,11 +66,11 @@ export function PlannerEmployeeDayCell({
 
   const tip = otherShiftLabels.length > 0
     ? `${employeeName}: Không xếp khung ca này (làm ${otherShiftLabels.join(', ')})`
-    : `${employeeName}: OFF`;
+    : `${employeeName}: Trống ca`;
   return (
     <Tooltip title={tip}>
-      <div style={{ padding: '5px 6px', borderRadius: 4, background: '#F8FAFC', border: '1px dashed #CBD5E1', color: '#64748B', fontSize: 12, fontWeight: 600, textAlign: 'center' }}>
-        OFF
+      <div style={{ padding: '5px 6px', borderRadius: 4, background: '#FFFFFF', border: '1px dashed #CBD5E1', color: '#64748B', fontSize: 12, fontWeight: 600, textAlign: 'center' }}>
+        Trống ca
       </div>
     </Tooltip>
   );

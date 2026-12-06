@@ -51,9 +51,17 @@ export function ScheduleMatrixTableHead({
   );
 }
 
-export function MatrixShiftGroupLeftCell({ label, time, color, empCount }: { label: string; time: string; color: string; empCount: number }) {
+export function MatrixShiftSeparatorRow() {
   return (
-    <td style={{ padding: '8px 12px', border: `1px solid ${BRAND.border}`, borderLeft: `3px solid ${color}`, background: '#F8FAFC', position: 'sticky', left: 0, zIndex: 1 }}>
+    <tr aria-hidden="true">
+      <td colSpan={8} style={{ height: 10, padding: 0, background: '#F1F5F9', borderLeft: 'none', borderRight: 'none', borderTop: `1px solid ${BRAND.border}`, borderBottom: `1px solid ${BRAND.border}` }} />
+    </tr>
+  );
+}
+
+export function MatrixShiftGroupLeftCell({ label, time, color, headerBg = '#F8FAFC', empCount }: { label: string; time: string; color: string; headerBg?: string; empCount: number }) {
+  return (
+    <td style={{ padding: '8px 12px', border: `1px solid ${BRAND.border}`, borderTop: `2px solid ${color}`, borderLeft: `4px solid ${color}`, background: headerBg, position: 'sticky', left: 0, zIndex: 1 }}>
       <Flex justify="space-between" align="center" gap={6} wrap>
         <span style={{ fontWeight: 700, color, fontSize: 13 }}>{label}</span>
         <Tag style={{ margin: 0, borderRadius: 2, fontSize: 10 }}>{empCount > 0 ? `${empCount} nhân sự` : 'Chưa có ca'}</Tag>
@@ -66,16 +74,18 @@ export function MatrixShiftGroupLeftCell({ label, time, color, empCount }: { lab
 export function MatrixEmployeeLeftCell<T>({
   emp,
   accentColor,
+  rowTint,
   showBranchCode,
   offOnly = false,
 }: {
   emp: MatrixEmployeeRow<T>;
   accentColor: string;
+  rowTint?: string;
   showBranchCode: boolean;
   offOnly?: boolean;
 }) {
   return (
-    <td style={{ padding: '8px 12px 8px 16px', border: `1px solid ${BRAND.border}`, borderLeft: `3px solid ${offOnly ? '#FCD34D' : `${accentColor}40`}`, background: '#FFFFFF', position: 'sticky', left: 0, zIndex: 1 }}>
+    <td style={{ padding: '8px 12px 8px 16px', border: `1px solid ${BRAND.border}`, borderLeft: `4px solid ${offOnly ? '#F59E0B' : accentColor}`, background: offOnly ? '#FFFDF5' : (rowTint || '#FFFFFF'), position: 'sticky', left: 0, zIndex: 1 }}>
       <div style={{ fontWeight: 600, fontSize: 12.5, color: '#0F172A', lineHeight: 1.35 }}>{emp.employeeName}</div>
       {offOnly ? (
         <Tag color="gold" style={{ margin: '3px 0 0', borderRadius: 2, fontSize: 10 }}>{emp.employeeCode}</Tag>
