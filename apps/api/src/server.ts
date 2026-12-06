@@ -9,19 +9,12 @@ import type { AppContext, GoogleStatus } from './context.js';
 import { Database } from './data/database.js';
 import { createMemoryGateway, DEMO_PASSWORD, DEMO_PIN, MEMORY_IDS } from './data/memory-seed.js';
 import { Realtime } from './realtime/realtime.js';
-import { flushCoalescedPhotoPatches } from './routes/attendance-photo-storage.js';
-import { flushBackgroundSideEffects, loadDatabaseWithRetry } from './services/background-write.js';
 import { AuditService } from './services/audit.service.js';
-import { startAnnouncementScheduler, sweepDueScheduledAnnouncements } from './services/announcement-scheduler.service.js';
 import { BackupService } from './services/backup.service.js';
 import { EmailService } from './services/email.service.js';
-import { startInterviewReminderScheduler, sweepUpcomingInterviewReminders } from './services/interview-reminder.service.js';
-import { startRecruitmentFormSyncScheduler, syncRecruitmentFormFromGoogleSheet } from './services/recruitment-form-sync.service.js';
-import { ensureSyncedNotifications } from './services/notification-sync.service.js';
-import { ensurePublishedPeriodPayslips } from './services/payslip.service.js';
 import { ReconciliationService } from './services/reconciliation.service.js';
-import { hasSmtpRelayOrigin, sendSmtpTlsMail } from './services/smtp-sender.js';
-import { ensureStartupOnePersonPerShiftMigration } from './services/staffing-one-per-shift.service.js';
+import { registerGracefulShutdown, installProcessGuards, runServerBoot } from './services/server-lifecycle.js';
+import { sendSmtpTlsMail } from './services/smtp-sender.js';
 import { PostgresSyncedSheetsGateway } from './postgres/pg-synced-gateway.js';
 import { GoogleSheetsGateway, type SheetsGateway } from './sheets/gateway.js';
 import { WriteQueue } from './sheets/write-queue.js';
@@ -130,12 +123,16 @@ async function main() {
   }
 
   const pgGateway = env.DATABASE_URL.trim()
-    ? await PostgresSyncedSheetsGateway.connectOrFallback(gateway, env.DATABASE_URL, env.POSTGRES_SYNC_INTERVAL_MS, env.POSTGRES_POOL_MAX)
+    ? PostgresSyncedSheetsGateway.createDeferred(gateway, env.DATABASE_URL, env.POSTGRES_SYNC_INTERVAL_MS, env.POSTGRES_POOL_MAX)
     : null;
   if (pgGateway) gateway = pgGateway;
 
+  let releaseBootGate!: () => void;
+  const bootGate = new Promise<void>((r) => { releaseBootGate = r; });
+
   const queue = new WriteQueue();
   const db = new Database(gateway, queue, ids);
+  db.setBootGate(bootGate);
   const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET);
   const auth = new AuthService(db);
   const reconciliation = new ReconciliationService(db);
@@ -146,6 +143,7 @@ async function main() {
   let realtime: Realtime | null = null;
   // eslint-disable-next-line prefer-const
   let app: Awaited<ReturnType<typeof buildApp>>;
+  installProcessGuards(() => app?.log);
   const audit = new AuditService(db, (err) => app?.log.error({ err }, 'Ghi audit log thất bại'));
 
   const ctx: AppContext = {
@@ -155,36 +153,14 @@ async function main() {
   app = await buildApp(ctx);
   realtime = new Realtime(app, tokens, auth, env.API_PUBLIC_ORIGIN, env.CORS_ALLOWED_ORIGINS.split(','));
 
+  let stopSchedulers = () => {};
+  registerGracefulShutdown({ ctx, app, pgGateway, getRealtime: () => realtime, getStopSchedulers: () => stopSchedulers });
+
   await app.listen({ port: env.API_PORT, host: '0.0.0.0' });
-  let stopAnnouncementScheduler = () => {};
-  let stopInterviewReminderScheduler = () => {};
-  let stopFormSyncScheduler = () => {};
-  try {
-    await loadDatabaseWithRetry(() => db.loadAll(), isAuthRevokedError, (attempt, err) => app.log.warn({ attempt, err }, 'Thử nạp lại Google Sheets sau lỗi tạm thời'));
-    email.hydrateFromDatabase();
-    await ensureStartupOnePersonPerShiftMigration(ctx, 'startup-sync').catch(() => undefined);
-    await reconciliation.scanAndRepair({ autoFix: true, actorId: 'startup-sync' }).catch(() => undefined);
-    await ensurePublishedPeriodPayslips(ctx, 'startup-sync', { skipEmail: env.NODE_ENV === 'production' && !hasSmtpRelayOrigin() }).catch(() => undefined);
-    await sweepDueScheduledAnnouncements(ctx, 'startup-sync').catch(() => undefined);
-    await sweepUpcomingInterviewReminders(ctx, Date.now(), 'startup-sync').catch(() => undefined);
-    await syncRecruitmentFormFromGoogleSheet(ctx, { actorId: 'startup-sync' }).catch(() => undefined);
-    await ensureSyncedNotifications(ctx).catch(() => undefined);
-    db.startAutoRefresh(env.CACHE_REFRESH_SECONDS, app.log);
-    backup.startEmbeddedScheduler(app.log);
-    stopAnnouncementScheduler = startAnnouncementScheduler(ctx, app.log);
-    stopInterviewReminderScheduler = startInterviewReminderScheduler(ctx, app.log);
-    stopFormSyncScheduler = startRecruitmentFormSyncScheduler(ctx, app.log);
-  } catch (err) {
-    const revoked = isAuthRevokedError(err);
-    const userMsg = revoked
-      ? 'Kết nối dữ liệu Google Sheets tạm thời gián đoạn do phiên ủy quyền Google đã hết hạn. Vui lòng liên hệ Quản trị viên hệ thống để gia hạn kết nối.'
-      : 'Hệ thống đang tạm gián đoạn kết nối dữ liệu Google Sheets, vui lòng thử lại sau ít phút.';
-    const logMsg = revoked
-      ? 'Kết nối Google OAuth tạm ngưng: GOOGLE_OAUTH_REFRESH_TOKEN đã hết hạn hoặc bị thu hồi (invalid_grant). Quản trị viên vui lòng chuyển OAuth Consent Screen sang In Production, chạy "pnpm google:auth" và cập nhật GOOGLE_OAUTH_REFRESH_TOKEN trên Render.'
-      : `Không thể nạp dữ liệu Google Sheets khi khởi động: ${(err as Error).message}`;
-    db.setBootError(userMsg);
-    app.log.error({ err: revoked ? { code: 'invalid_grant' } : err }, logMsg);
-  }
+  app.log.info(`UMBM API v${version} — cổng sẵn sàng, đang khởi tạo dữ liệu (${google.mode})...`);
+
+  const bootResult = await runServerBoot({ ctx, pgGateway, app, releaseBootGate });
+  stopSchedulers = bootResult.stopSchedulers;
 
   app.log.info(`UMBM API v${version} — dữ liệu: ${google.mode}`);
   if (google.mode === 'memory') {
@@ -193,24 +169,6 @@ async function main() {
         `App nhân viên: 0901000001 (thử việc) / 0901000002 (chính thức), PIN "${DEMO_PIN}".`,
     );
   }
-
-  const shutdown = async (signal: string) => {
-    app.log.info(`Nhận ${signal}, đang dừng — chờ hàng đợi ghi hoàn tất...`);
-    stopAnnouncementScheduler();
-    stopInterviewReminderScheduler();
-    stopFormSyncScheduler();
-    await backup.stopEmbeddedScheduler();
-    db.stopAutoRefresh();
-    await realtime?.close();
-    await app.close();
-    await flushCoalescedPhotoPatches(ctx);
-    await flushBackgroundSideEffects();
-    await queue.drain();
-    await pgGateway?.close();
-    process.exit(0);
-  };
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
 main().catch((err) => {

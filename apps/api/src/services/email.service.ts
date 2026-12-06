@@ -147,7 +147,7 @@ export class EmailService {
     if (typeof this.timer.unref === 'function') this.timer.unref();
   }
 
-  private async deliverSingle(record: SentEmailRecord): Promise<void> {
+  private async deliverSingle(record: SentEmailRecord, failImmediately = false): Promise<void> {
     record.attempts += 1; record.sentAt = nowIso();
     if (!this.senderOption || isSyntheticDemoEmail(record.to)) {
       record.status = 'QUEUED_MEMORY'; record.error = undefined; this.batchItems.delete(record.id);
@@ -157,7 +157,7 @@ export class EmailService {
     try { await this.senderOption({ to: record.to, subject: record.subject, html: record.html }); record.status = 'SENT'; record.error = undefined; }
     catch (err) {
       const msg = (err as Error).message || 'Lỗi kết nối SMTP';
-      record.status = record.attempts < MAX_ATTEMPTS ? 'QUEUED' : 'FAILED'; record.error = msg;
+      record.status = !failImmediately && record.attempts < MAX_ATTEMPTS ? 'QUEUED' : 'FAILED'; record.error = msg;
       if (record.status === 'FAILED' && this.db?.isReady()) await this.db.deadLetters.insert({ tab: 'DELIVERY_LOGS', spreadsheet: 'COMMS', operation: 'EMAIL_SEND', payload_json: record.serializedMeta || '{}', error: msg, attempts: record.attempts, resolved_at: '' }, 'email-queue').catch(() => undefined);
     }
     if (record.status !== 'QUEUED') { this.batchItems.delete(record.id); record.html = this.safeHtmlOf(record); }
@@ -195,8 +195,7 @@ export class EmailService {
     const record = this.buildRecord(input, 'QUEUED');
     this.history.unshift(record);
     if (this.history.length > 200) this.history.pop();
-    record.attempts = MAX_ATTEMPTS - 1;
-    await this.deliverSingle(record);
+    await this.deliverSingle(record, true);
     return record;
   }
 

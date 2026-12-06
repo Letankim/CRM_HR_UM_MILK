@@ -42,12 +42,21 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
     const ready = ctx.db.isReady();
     const checkedAt = nowIso();
     const postgres = ctx.db.gateway.pingPostgres
-      ? await ctx.db.gateway.pingPostgres(3500)
+      ? await ctx.db.gateway.pingPostgres(2500)
       : { enabled: false, alive: false, mode: 'DISABLED', latency_ms: null, checked_at: checkedAt };
+    const memory_rss_mb = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
     return sendSuccess(
       request,
       ready ? 'Hệ thống hoạt động ổn định' : 'Hệ thống đang nạp dữ liệu khởi tạo',
-      { status: ready ? 'ok' : 'warming_up', ready, version: ctx.version, time: checkedAt, postgres },
+      {
+        status: ready ? 'ok' : 'warming_up',
+        ready,
+        version: ctx.version,
+        time: checkedAt,
+        uptime_s: Math.floor(process.uptime()),
+        memory_rss_mb,
+        postgres,
+      },
     );
   });
 

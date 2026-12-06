@@ -6,6 +6,7 @@ import type { Env } from '../config/env.js';
 import { sheetIds } from '../config/env.js';
 import type { Database } from '../data/database.js';
 import { APP_TZ, dayjs, nowIso, vnIsoWeekStamp } from '../lib/time.js';
+import { isMemoryPressureHigh } from './background-write.js';
 import { detectDueCatchUpBackup, resolveBackupTargets, type BackupTargetFile } from './backup-targets.helper.js';
 import type { ReconciliationService } from './reconciliation.service.js';
 import { sweepExpiredShiftsAndMarkAbsent } from './shift-absent-scanner.js';
@@ -27,6 +28,7 @@ export function planFor(kind: BackupKind, at = dayjs().tz(APP_TZ)): BackupPlan {
 
 export class BackupService {
   private timer: NodeJS.Timeout | null = null;
+  private bootHealTimer: NodeJS.Timeout | null = null;
   private lastTriggeredSlot = '';
   private running = false;
   private activePromise: Promise<unknown> | null = null;
@@ -83,6 +85,7 @@ export class BackupService {
         }
         filesCount++;
       }
+      await new Promise<void>((r) => setImmediate(r));
     }
     return { folderId, filesCount, targets };
   }
@@ -101,9 +104,7 @@ export class BackupService {
         const cur = this.db.backupLog.get(logRow.id) ?? logRow;
         await this.db.backupLog.update(logRow.id, cur.version, { status: 'FAILED', finished_at: nowIso(), rows_json: JSON.stringify(this.collectRowCounts()), error: errMsg.slice(0, 2000) }, actorId).catch(() => undefined);
         throw err;
-      } finally {
-        this.activeLogIds.delete(logRow.id);
-      }
+      } finally { this.activeLogIds.delete(logRow.id); }
     })();
     this.activePromise = task;
     return task.finally(() => { if (this.activePromise === task) this.activePromise = null; });
@@ -115,25 +116,19 @@ export class BackupService {
     this.healingPromise = (async () => {
       for (const b of this.db.backupLog.all()) {
         if (this.activeLogIds.has(b.id)) continue;
-        const isStuckRunning = b.status === 'RUNNING';
-        const isFailedRangeErr = b.status === 'FAILED' && b.error.includes('Unable to parse range');
-        if (!isStuckRunning && !isFailedRangeErr) continue;
-
+        if (b.status !== 'RUNNING' && !(b.status === 'FAILED' && b.error.includes('Unable to parse range'))) continue;
         const kind = (['DAILY', 'CRITICAL', 'WEEKLY', 'MONTHLY', 'PRE_OPERATION'].includes(b.kind) ? b.kind : 'DAILY') as BackupKind;
         const startedTime = b.started_at ? dayjs(b.started_at).tz(APP_TZ) : dayjs().tz(APP_TZ);
         const plan = planFor(kind, startedTime.isValid() ? startedTime : dayjs().tz(APP_TZ));
         try {
           const { folderId, filesCount } = await this.syncDriveFilesForPlan(plan, true);
-          const rows = this.collectRowCounts();
           const cur = this.db.backupLog.get(b.id);
           if (!cur) continue;
           await this.db.backupLog.update(cur.id, cur.version, {
             status: 'SUCCESS', finished_at: cur.finished_at || nowIso(), drive_folder_id: folderId || cur.drive_folder_id,
-            files_count: filesCount, rows_json: cur.rows_json && cur.rows_json.length > 10 ? cur.rows_json : JSON.stringify(rows), error: '',
+            files_count: filesCount, rows_json: cur.rows_json && cur.rows_json.length > 10 ? cur.rows_json : JSON.stringify(this.collectRowCounts()), error: '',
           }, 'system');
-        } catch {
-          // Bỏ qua nếu tạm thời mất kết nối mạng, lần quét kế tiếp sẽ hoàn tất
-        }
+        } catch { /* Lần quét kế tiếp sẽ tự động hoàn tất */ }
       }
     })().finally(() => { this.healingPromise = null; });
     return this.healingPromise;
@@ -178,15 +173,20 @@ export class BackupService {
     return { cleaned, mode: 'google' };
   }
 
-  startEmbeddedScheduler(log: { info: (msg: string) => void; error: (obj: unknown, msg: string) => void }) {
+  startEmbeddedScheduler(log: { info: (msg: string) => void; warn?: (msg: string) => void; error: (obj: unknown, msg: string) => void }) {
     if (this.timer) return;
     const bootAtMs = Date.now();
-    void this.healInterruptedBackups().catch((err) => log.error({ err }, 'Lỗi tự động khôi phục bản sao lưu bị ngắt'));
+    this.bootHealTimer = setTimeout(() => {
+      this.bootHealTimer = null;
+      if (!isMemoryPressureHigh(380)) void this.healInterruptedBackups().catch((err) => log.error({ err }, 'Lỗi tự động khôi phục bản sao lưu bị ngắt'));
+    }, 60_000);
+    this.bootHealTimer.unref?.();
     this.timer = setInterval(async () => {
       if (this.running) return;
       this.running = true;
       try {
         await sweepExpiredShiftsAndMarkAbsent(this.db, 'embedded-absent-scanner');
+        if (isMemoryPressureHigh(380)) { log.warn?.('Tạm hoãn sao lưu tự động do mức RAM cao để bảo toàn ổn định'); return; }
         await this.healInterruptedBackups();
         const now = dayjs().tz(APP_TZ), hhmm = now.format('HH:mm'), slot = now.format('YYYY-MM-DD HH:mm');
         if (Date.now() - bootAtMs >= 90_000 && this.db.queue.stats().pending === 0) {
@@ -208,6 +208,7 @@ export class BackupService {
   }
 
   async stopEmbeddedScheduler() {
+    if (this.bootHealTimer) { clearTimeout(this.bootHealTimer); this.bootHealTimer = null; }
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     if (this.activePromise) await this.activePromise.catch(() => undefined);
     if (this.healingPromise) await this.healingPromise.catch(() => undefined);

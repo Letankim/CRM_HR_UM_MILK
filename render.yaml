@@ -7,13 +7,13 @@ services:
     plan: free
     region: singapore
     buildCommand: pnpm install --frozen-lockfile && pnpm --filter @umbm/shared build && pnpm --filter @umbm/google build && pnpm --filter @umbm/api build
-    startCommand: node --max-old-space-size=384 apps/api/dist/server.js
+    startCommand: node --max-old-space-size=288 apps/api/dist/server.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_OPTIONS
-        value: "--max-old-space-size=384"
+        value: "--max-old-space-size=288"
       - key: DATA_BACKEND
         value: google
       - key: DATABASE_URL
@@ -25,13 +25,27 @@ services:
       - key: POSTGRES_MAX_STORAGE_MB
         value: "1024"
       - key: DEV_MONITOR_KEY
-        value: "umbm-dev-monitor-2026"
+        sync: false # Tự đặt chuỗi bí mật >= 6 ký tự trên Render Environment nếu muốn bật /dev-monitor
       - key: API_PORT
         value: 4000
       - key: COOKIE_SECURE
         value: "true"
       - key: API_PUBLIC_ORIGIN
-        sync: false # Điền URL Vercel, ví dụ: https://umbm-hr.vercel.app
+        sync: false # Điền URL Vercel, ví dụ: https://crm-hr-um-milk.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: EMAIL_ENABLED
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+      - key: SMTP_RELAY_SECRET
+        sync: false
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET

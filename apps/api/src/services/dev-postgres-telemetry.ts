@@ -159,7 +159,9 @@ export async function collectDevPostgresTelemetry(ctx: AppContext) {
       ? ' Danh mục Tab đã nạp đồng bộ (Metadata)'
       : r.table_name === 'umbm_sheet_outbox'
         ? 'Hàng đợi Outbox chờ đẩy Google Sheets'
-        : r.table_name;
+        : r.table_name === 'umbm_sheet_schema_meta'
+          ? 'Dấu vân tay lược đồ (Schema Metadata)'
+          : r.table_name;
     const displayLabel = (desc ? TABLE_DISPLAY_LABELS[domainKey] || TABLE_DISPLAY_LABELS[desc.baseTabName] : infraLabel)?.trim() || domainKey;
     const cnt = countMap.get(r.table_name) ?? { rowCount: 0, unsyncedRows: 0 };
     const dataBytes = Number(r.data_bytes), indexBytes = Number(r.index_bytes), totalBytes = Number(r.total_bytes);
