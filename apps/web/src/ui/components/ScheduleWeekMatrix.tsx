@@ -1,17 +1,21 @@
 'use client';
 
 import { Button, Card, Flex, Space, Tag, Tooltip, Typography } from 'antd';
-import { CalendarOutlined, EyeOutlined, LeftOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
+import { CalendarOutlined, LeftOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import { useEffect, useMemo, useRef } from 'react';
+import { Fragment, useEffect, useMemo, useRef } from 'react';
 import { useShiftTemplates } from '../hooks/useShiftTemplates';
 import { computePerBranchStaffingBadges, useStaffingRules } from '../hooks/useStaffingRules';
 import { BRAND } from '../theme';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
-import { canViewShiftAttendanceDetail } from './ShiftAttendanceDetailModal';
-
-const SHIFT_COLORS = ['#2563EB', '#0D9488', '#7C3AED', '#EA580C', '#D97706', '#0284C7'];
-const WEEKDAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
+import { MatrixEmployeeLeftCell, MatrixShiftGroupLeftCell, ScheduleMatrixTableHead } from './ScheduleMatrixParts';
+import { ScheduleEmployeeDayCell, ScheduleMatrixLegend } from './ScheduleWeekMatrixCells';
+import {
+  buildShiftEmployeeGroups,
+  lookupOffRequest,
+  otherShiftLabelsForDay,
+  type MatrixOffRequest,
+} from './schedule-matrix-grouping';
 
 export function getMonday(d: Dayjs): Dayjs {
   const day = d.day();
@@ -21,10 +25,11 @@ export function getMonday(d: Dayjs): Dayjs {
 
 interface ScheduleCellHandlers {
   assignments: ScheduleAssignmentItem[];
+  offRequests?: MatrixOffRequest[];
   canEdit: boolean;
   hideStaffingBadge?: boolean;
   isPartialFilter?: boolean;
-  onAddAtCell: (dateStr: string, shiftCode?: string) => void;
+  onAddAtCell: (dateStr: string, shiftCode?: string, employeeId?: string) => void;
   onEditItem: (item: ScheduleAssignmentItem) => void;
   onViewAttendance?: (item: ScheduleAssignmentItem) => void;
 }
@@ -36,49 +41,57 @@ export interface ScheduleWeekMatrixProps extends ScheduleCellHandlers {
   onWeekStartChange: (updater: (prev: Dayjs) => Dayjs) => void;
 }
 
-/** Chế độ xem Lưới Lịch Tuần (Ca × Ngày), bấm vào ô để thêm hoặc sửa phân ca. */
-export function ScheduleWeekMatrix({ todayDate, selectedBranchId = 'ALL', assignments, canEdit, hideStaffingBadge = false, isPartialFilter = false, onAddAtCell, onEditItem, onViewAttendance, weekStart, onWeekStartChange }: ScheduleWeekMatrixProps) {
+/** Chế độ xem Lưới Lịch Tuần (Khung ca -> Nhân sự × Ngày), hiển thị Có ca / Nghỉ OFF / OFF từng ngày. */
+export function ScheduleWeekMatrix({
+  todayDate, selectedBranchId = 'ALL', assignments, offRequests = [], canEdit, hideStaffingBadge = false, isPartialFilter = false,
+  onAddAtCell, onEditItem, onViewAttendance, weekStart, onWeekStartChange,
+}: ScheduleWeekMatrixProps) {
   const { rules, branchCodeById } = useStaffingRules(!hideStaffingBadge);
   const effectiveToday = todayDate || dayjs().format('YYYY-MM-DD');
   const nowHm = dayjs().format('HH:mm');
   const currentWeekMonday = getMonday(dayjs(effectiveToday));
   const isCurrentWeek = weekStart.format('YYYY-MM-DD') === currentWeekMonday.format('YYYY-MM-DD');
-  const days = Array.from({ length: 7 }, (_, idx) => weekStart.add(idx, 'day'));
+  const days = useMemo(() => Array.from({ length: 7 }, (_, idx) => weekStart.add(idx, 'day')), [weekStart]);
+  const weekDates = useMemo(() => days.map((d) => d.format('YYYY-MM-DD')), [days]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const todayColRef = useRef<HTMLTableCellElement | null>(null);
   const { shifts: dynamicShifts } = useShiftTemplates();
-  const shiftRows = useMemo(() => {
-    const rows = dynamicShifts
-      .filter((s) => s.code !== 'CA_HANH_CHINH' || assignments.some((a) => a.shiftCode === 'CA_HANH_CHINH'))
-      .map((s, idx) => ({
-        code: s.code,
-        label: s.name.replace(/\s*\([^)]*\)\s*/g, '').trim(),
-        startTime: s.startTime || '07:00',
-        time: `${s.startTime} – ${s.endTime}`,
-        color: SHIFT_COLORS[idx % SHIFT_COLORS.length]!,
-      }));
-    for (const a of assignments) {
-      if (!rows.some((r) => r.code === a.shiftCode)) {
-        rows.push({
-          code: a.shiftCode,
-          label: (a.shiftLabel || a.shiftCode).replace(/\s*\([^)]*\)\s*/g, '').trim(),
-          startTime: a.startAt || '07:00',
-          time: `${a.startAt || '07:00'} – ${a.endAt || '12:00'}`,
-          color: SHIFT_COLORS[rows.length % SHIFT_COLORS.length]!,
-        });
-      }
-    }
-    return rows;
-  }, [dynamicShifts, assignments]);
+
+  const { groups, offByEmpDate, otherShiftByEmpDate, unmatchedOffEmployees } = useMemo(
+    () =>
+      buildShiftEmployeeGroups({
+        dynamicShifts,
+        weekDates,
+        items: assignments,
+        offRequests,
+        extract: (a) => ({
+          employeeId: a.employeeId,
+          employeeCode: a.employeeCode,
+          employeeName: a.employeeName,
+          stage: a.employeeStage,
+          stageLabel: a.employeeStageLabel,
+          branchId: a.branchId,
+          branchCode: branchCodeById.get(a.branchId) ?? '',
+          branchName: a.branchName,
+          workDate: a.workDate,
+          shiftCode: a.shiftCode,
+          shiftLabel: a.shiftLabel,
+          startAt: a.startAt,
+          endAt: a.endAt,
+          hours: a.scheduledHours,
+          isOff: a.dayType === 'OFF' || a.status === 'ON_LEAVE',
+        }),
+      }),
+    [dynamicShifts, weekDates, assignments, offRequests, branchCodeById],
+  );
 
   useEffect(() => {
     const container = scrollContainerRef.current;
     const todayEl = todayColRef.current;
     if (container && todayEl && container.scrollWidth > container.clientWidth + 20) {
-      const targetLeft = Math.max(0, todayEl.offsetLeft - 140);
-      container.scrollTo({ left: targetLeft, behavior: 'smooth' });
+      container.scrollTo({ left: Math.max(0, todayEl.offsetLeft - 225), behavior: 'smooth' });
     }
-  }, [weekStart, effectiveToday, shiftRows.length]);
+  }, [weekStart, effectiveToday, groups.length]);
 
   return (
     <Card
@@ -88,7 +101,7 @@ export function ScheduleWeekMatrix({ todayDate, selectedBranchId = 'ALL', assign
           <Space size={8} wrap>
             <Typography.Text strong>Lưới Lịch Tuần ({weekStart.format('DD/MM/YYYY')} – {weekStart.add(6, 'day').format('DD/MM/YYYY')})</Typography.Text>
             {isCurrentWeek && <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Tuần hiện tại</Tag>}
-            {canEdit ? <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Bấm vào ô để thêm hoặc sửa trực tiếp</Tag> : <Tag style={{ borderRadius: 2, margin: 0 }}>Chế độ xem lịch (Chỉ đọc)</Tag>}
+            {canEdit ? <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Bấm ô Có ca hoặc OFF để thêm / sửa</Tag> : <Tag style={{ borderRadius: 2, margin: 0 }}>Chế độ xem lịch (Chỉ đọc)</Tag>}
           </Space>
           <Space size={6} wrap>
             <Button size="small" icon={<LeftOutlined />} onClick={() => onWeekStartChange((w) => w.subtract(7, 'day'))}>Tuần trước</Button>
@@ -100,108 +113,83 @@ export function ScheduleWeekMatrix({ todayDate, selectedBranchId = 'ALL', assign
         </Flex>
       }
     >
+      <ScheduleMatrixLegend mode="live" />
       <div ref={scrollContainerRef} style={{ overflowX: 'auto', maxWidth: '100%', WebkitOverflowScrolling: 'touch' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1040 }}>
-          <thead>
-            <tr>
-              <th style={{ width: 140, padding: '10px 12px', background: '#F8FAFC', border: `1px solid ${BRAND.border}`, textAlign: 'left', position: 'sticky', left: 0, zIndex: 2 }}>
-                Khung ca / Ngày
-              </th>
-              {days.map((d, i) => {
-                const isToday = d.format('YYYY-MM-DD') === effectiveToday;
-                return (
-                  <th
-                    key={d.format('YYYY-MM-DD')}
-                    ref={isToday ? todayColRef : undefined}
-                    style={{
-                      padding: '8px 10px',
-                      background: isToday ? '#EFF6FF' : '#F8FAFC',
-                      border: `1px solid ${isToday ? '#93C5FD' : BRAND.border}`,
-                      textAlign: 'center',
-                    }}
-                  >
-                    <div style={{ fontSize: 12, fontWeight: 700, color: isToday ? BRAND.primary : '#0F172A' }}>
-                      {WEEKDAY_NAMES[i]} {isToday ? '· Hôm nay' : ''}
-                    </div>
-                    <div className="num" style={{ fontSize: 11, color: isToday ? BRAND.primary : '#64748B', fontWeight: isToday ? 600 : 400 }}>{d.format('DD/MM')}</div>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+        <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1020 }}>
+          <ScheduleMatrixTableHead leftWidth={225} days={days} todayStr={effectiveToday} todayColRef={todayColRef} />
           <tbody>
-            {shiftRows.map((shift) => (
-              <tr key={shift.code}>
-                <td style={{ padding: '10px 12px', border: `1px solid ${BRAND.border}`, background: '#FFFFFF', verticalAlign: 'top', position: 'sticky', left: 0, zIndex: 1 }}>
-                  <div style={{ fontWeight: 700, color: shift.color, fontSize: 13 }}>{shift.label}</div>
-                  <div className="num" style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>{shift.time}</div>
-                </td>
-                {days.map((d) => {
-                  const dateStr = d.format('YYYY-MM-DD');
-                  const isToday = dateStr === effectiveToday;
-                  const cellItems = assignments.filter((a) => a.workDate === dateStr && a.shiftCode === shift.code);
-                  return (
-                    <td
-                      key={`${shift.code}-${dateStr}`}
-                      style={{ padding: 8, border: `1px solid ${isToday ? '#BFDBFE' : BRAND.border}`, verticalAlign: 'top', background: isToday ? '#F8FAFC' : '#FFFFFF', minHeight: 88 }}
-                    >
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        {!hideStaffingBadge && computePerBranchStaffingBadges({ cellItems, rules, branchCodeById, selectedBranchId, shiftCode: shift.code, suppressShortage: isPartialFilter }).map((b) => (
-                          <Tooltip key={b.key} title={b.tooltip}><Tag color={b.color} style={{ margin: 0, borderRadius: 2, fontSize: 11, fontWeight: 600 }}>{b.label}</Tag></Tooltip>
-                        ))}
-                        {cellItems.map((item) => (
-                          <Tooltip key={item.id} title={`${item.employeeName} (${item.employeeStageLabel}) · ${item.statusLabel}${item.note ? ` · ${item.note}` : ''}`}>
-                            <div
-                              onClick={() => onEditItem(item)}
-                              style={{
-                                padding: '6px 8px',
-                                borderRadius: 4,
-                                cursor: 'pointer',
-                                overflow: 'hidden',
-                                wordBreak: 'break-word',
-                                background: item.status === 'ABSENT' ? '#FEF2F2' : item.status === 'COMPLETED' ? '#F0FDF4' : item.status === 'DRAFT' ? '#FFFBEB' : '#EFF6FF',
-                                border: `1px solid ${item.status === 'ABSENT' ? '#FECACA' : item.status === 'COMPLETED' ? '#BBF7D0' : item.status === 'DRAFT' ? '#FCD34D' : '#93C5FD'}`,
-                              }}
-                            >
-                              <div style={{ fontWeight: 600, fontSize: 12, color: '#0F172A', lineHeight: 1.35 }}>{item.employeeName}</div>
-                              <Flex justify="space-between" align="center" wrap gap={4} style={{ marginTop: 3 }}>
-                                <Tag color={item.employeeStage === 'OFFICIAL' ? 'green' : 'blue'} style={{ margin: 0, borderRadius: 2, fontSize: 10 }}>
-                                  {item.employeeCode}
-                                </Tag>
-                                <span className="num" style={{ fontSize: 11, color: '#475569' }}>{item.scheduledHours}h</span>
-                              </Flex>
-                              {item.status === 'DRAFT' ? (
-                                <div style={{ marginTop: 4 }}>
-                                  <Tag color="gold" style={{ margin: 0, borderRadius: 2, fontSize: 10, whiteSpace: 'normal', maxWidth: '100%', lineHeight: 1.3 }}>Chờ duyệt phân ca</Tag>
-                                </div>
-                              ) : item.attendanceStatusLabel && item.attendanceStatusColor !== 'default' ? (
-                                <div style={{ marginTop: 4 }}>
-                                  <Tag color={item.attendanceStatusColor} style={{ margin: 0, borderRadius: 2, fontSize: 10, whiteSpace: 'normal', maxWidth: '100%', lineHeight: 1.3 }}>
-                                    {item.attendanceStatusLabel}
-                                  </Tag>
-                                </div>
-                              ) : null}
-                              {onViewAttendance && canViewShiftAttendanceDetail(item) && (
-                                <div style={{ marginTop: 4 }}>
-                                  <Button
-                                    size="small" type="link" icon={<EyeOutlined />}
-                                    onClick={(e) => { e.stopPropagation(); onViewAttendance(item); }}
-                                    style={{ padding: 0, height: 18, fontSize: 11, fontWeight: 600, maxWidth: '100%' }}
-                                  >
-                                    Điểm danh
-                                  </Button>
-                                </div>
-                              )}
-                            </div>
-                          </Tooltip>
-                        ))}
-                        {canEdit && (dateStr > effectiveToday || (dateStr === effectiveToday && shift.startTime > nowHm)) && <Button type="dashed" size="small" block icon={<PlusOutlined />} onClick={() => onAddAtCell(dateStr, shift.code)} style={{ fontSize: 11 }}>Phân ca</Button>}
-                      </Space>
+            {groups.map((shift) => (
+              <Fragment key={shift.code}>
+                <tr style={{ background: '#F8FAFC' }}>
+                  <MatrixShiftGroupLeftCell label={shift.label} time={shift.time} color={shift.color} empCount={shift.employees.length} />
+                  {weekDates.map((dateStr) => {
+                    const dayItems = shift.byDate.get(dateStr) ?? [];
+                    const workCount = dayItems.filter((a) => a.dayType !== 'OFF' && a.status !== 'ON_LEAVE').length;
+                    const isAssignable = canEdit && (dateStr > effectiveToday || (dateStr === effectiveToday && shift.startTime > nowHm));
+                    const badges = !hideStaffingBadge ? computePerBranchStaffingBadges({ cellItems: dayItems, rules, branchCodeById, selectedBranchId, shiftCode: shift.code, suppressShortage: isPartialFilter }) : [];
+                    return (
+                      <td key={`${shift.code}-hdr-${dateStr}`} style={{ padding: '6px 8px', border: `1px solid ${BRAND.border}`, background: dateStr === effectiveToday ? '#EFF6FF' : '#F8FAFC', textAlign: 'center', verticalAlign: 'middle' }}>
+                        <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                          {badges.map((b) => <Tooltip key={b.key} title={b.tooltip}><Tag color={b.color} style={{ margin: 0, borderRadius: 2, fontSize: 10, fontWeight: 600 }}>{b.label}</Tag></Tooltip>)}
+                          {badges.length === 0 && workCount > 0 && <Tag color="blue" style={{ margin: 0, borderRadius: 2, fontSize: 10 }}>{workCount} người</Tag>}
+                          {isAssignable && <Button type="dashed" size="small" block icon={<PlusOutlined />} onClick={() => onAddAtCell(dateStr, shift.code)} style={{ fontSize: 11, height: 22 }}>Phân ca</Button>}
+                        </Space>
+                      </td>
+                    );
+                  })}
+                </tr>
+                {shift.employees.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} style={{ padding: '8px 16px', border: `1px solid ${BRAND.border}`, fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
+                      Chưa có nhân sự được phân ca cho {shift.label.toLowerCase()} trong tuần này
                     </td>
-                  );
-                })}
-              </tr>
+                  </tr>
+                ) : (
+                  shift.employees.map((emp) => (
+                    <tr key={`${shift.code}-${emp.employeeId}`}>
+                      <MatrixEmployeeLeftCell emp={emp} accentColor={shift.color} showBranchCode={selectedBranchId === 'ALL'} />
+                      {weekDates.map((dateStr) => {
+                        const cellItems = emp.byDate.get(dateStr) ?? [];
+                        const offReq = cellItems.length === 0 ? lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr) : undefined;
+                        const canAssign = canEdit && (dateStr > effectiveToday || (dateStr === effectiveToday && shift.startTime > nowHm));
+                        return (
+                          <td key={`${shift.code}-${emp.employeeId}-${dateStr}`} style={{ padding: 6, border: `1px solid ${dateStr === effectiveToday ? '#BFDBFE' : BRAND.border}`, background: dateStr === effectiveToday ? '#F8FAFC' : '#FFFFFF', verticalAlign: 'middle' }}>
+                            <ScheduleEmployeeDayCell
+                              cellItems={cellItems} offReq={offReq}
+                              otherShiftLabels={otherShiftLabelsForDay(otherShiftByEmpDate, emp.employeeId, dateStr, shift.code)}
+                              employeeId={emp.employeeId} employeeName={emp.employeeName} dateStr={dateStr} shiftCode={shift.code}
+                              canAssign={canAssign} onEditItem={onEditItem} onAddAtCell={onAddAtCell} onViewAttendance={onViewAttendance}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </Fragment>
             ))}
+            {unmatchedOffEmployees.length > 0 && (
+              <Fragment key="unmatched-off-group">
+                <tr style={{ background: '#FFFBEB' }}>
+                  <td colSpan={8} style={{ padding: '7px 12px', border: `1px solid ${BRAND.border}`, borderLeft: '3px solid #D97706', fontWeight: 700, fontSize: 12.5, color: '#B45309' }}>
+                    Nhân sự đăng ký nghỉ OFF trong tuần (chưa phân ca)
+                  </td>
+                </tr>
+                {unmatchedOffEmployees.map((emp) => (
+                  <tr key={`off-only-${emp.employeeId || emp.employeeCode}`}>
+                    <MatrixEmployeeLeftCell emp={emp} accentColor="#FCD34D" showBranchCode={false} offOnly />
+                    {weekDates.map((dateStr) => {
+                      const offReq = lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr);
+                      return (
+                        <td key={`off-only-${emp.employeeCode}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: '#FFFFFF', verticalAlign: 'middle' }}>
+                          <ScheduleEmployeeDayCell cellItems={[]} offReq={offReq} otherShiftLabels={[]} employeeId={emp.employeeId} employeeName={emp.employeeName} dateStr={dateStr} shiftCode="CA_SANG" canAssign={false} onEditItem={onEditItem} onAddAtCell={onAddAtCell} />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </Fragment>
+            )}
           </tbody>
         </table>
       </div>

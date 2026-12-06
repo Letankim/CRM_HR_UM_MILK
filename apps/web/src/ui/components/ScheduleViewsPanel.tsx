@@ -5,6 +5,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { type Dispatch, type SetStateAction, useMemo, useState } from 'react';
 import { collectSurplusBranchAlerts, useStaffingRules } from '../hooks/useStaffingRules';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
+import type { MatrixOffRequest } from './schedule-matrix-grouping';
 import { ScheduleMonthCalendar } from './ScheduleMonthCalendar';
 import { getMonday, ScheduleWeekMatrix } from './ScheduleWeekMatrix';
 import { ShiftAttendanceDetailModal } from './ShiftAttendanceDetailModal';
@@ -65,11 +66,12 @@ export interface ScheduleViewsPanelProps {
   todayDate?: string;
   selectedBranchId?: string;
   assignments: ScheduleAssignmentItem[];
+  offRequests?: MatrixOffRequest[];
   canEdit: boolean;
   loading?: boolean;
   hideStaffingBadge?: boolean;
   isPartialFilter?: boolean;
-  onAddAtCell: (dateStr: string, shiftCode?: string) => void;
+  onAddAtCell: (dateStr: string, shiftCode?: string, employeeId?: string) => void;
   onEditItem: (item: ScheduleAssignmentItem) => void;
   onViewAttendance?: (item: ScheduleAssignmentItem) => void;
   weekStart?: Dayjs;
@@ -79,7 +81,7 @@ export interface ScheduleViewsPanelProps {
 }
 
 export function ScheduleViewsPanel({
-  mode, todayDate, selectedBranchId, assignments, canEdit, loading = false, hideStaffingBadge = false, isPartialFilter = false,
+  mode, todayDate, selectedBranchId, assignments, offRequests, canEdit, loading = false, hideStaffingBadge = false, isPartialFilter = false,
   onAddAtCell, onEditItem, onViewAttendance, weekStart: controlledWeekStart, onWeekStartChange, calMonth: controlledCalMonth, onMonthChange,
 }: ScheduleViewsPanelProps) {
   const effectiveToday = todayDate || dayjs().format('YYYY-MM-DD');
@@ -104,7 +106,7 @@ export function ScheduleViewsPanel({
           />
         ) : (
           <ScheduleWeekMatrix
-            todayDate={effectiveToday} selectedBranchId={selectedBranchId} assignments={assignments} canEdit={canEdit}
+            todayDate={effectiveToday} selectedBranchId={selectedBranchId} assignments={assignments} offRequests={offRequests} canEdit={canEdit}
             hideStaffingBadge={hideStaffingBadge} isPartialFilter={isPartialFilter} onAddAtCell={onAddAtCell}
             onEditItem={onEditItem} onViewAttendance={handleViewAtt} weekStart={weekStart} onWeekStartChange={setWeekStart}
           />

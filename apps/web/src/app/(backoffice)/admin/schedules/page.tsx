@@ -14,6 +14,7 @@ import { DataTableCard } from '@/ui/components/DataTableCard';
 import { FilterToolbar } from '@/ui/components/FilterToolbar';
 import { ScheduleDispatchLauncher } from '@/ui/components/ScheduleDispatchLauncher';
 import { ScheduleFormModal, type ScheduleAssignmentItem } from '@/ui/components/ScheduleFormModal';
+import type { MatrixOffRequest } from '@/ui/components/schedule-matrix-grouping';
 import { ScheduleSurplusAlertBanner, ScheduleViewsPanel } from '@/ui/components/ScheduleViewsPanel';
 import { getMonday } from '@/ui/components/ScheduleWeekMatrix';
 import { ScheduleWorkflowsTabs } from '@/ui/components/ScheduleWorkflowsTabs';
@@ -43,7 +44,7 @@ function SchedulesView() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<ScheduleAssignmentItem | null>(null);
   const [attShiftId, setAttShiftId] = useState<string | null>(null);
-  const [presetDate, setPresetDate] = useState<string | undefined>(), [presetShift, setPresetShift] = useState<string | undefined>();
+  const [presetDate, setPresetDate] = useState<string | undefined>(), [presetShift, setPresetShift] = useState<string | undefined>(), [presetEmpId, setPresetEmpId] = useState<string | undefined>();
   const [manualRefreshing, setManualRefreshing] = useState(false);
 
   const branchesQuery = useQuery({ queryKey: ['branches', 'select'], queryFn: () => api.list<{ id: string; code: string; name: string }>('/admin/branches?per_page=100') });
@@ -81,6 +82,13 @@ function SchedulesView() {
   const needFullScope = section === 'schedules' && viewMode !== 'ATTENDANCE' && (viewMode === 'TABLE' || Boolean(q.trim()) || status !== 'ALL');
   const scopeFrom = dateRangeParams.from || weekStart.format('YYYY-MM-DD'), scopeTo = dateRangeParams.to || weekStart.add(6, 'day').format('YYYY-MM-DD');
   const staffingScopeQ = useQuery({ queryKey: ['schedules', 'STAFFING_SCOPE', branchId, scopeFrom, scopeTo], queryFn: () => api.list<ScheduleAssignmentItem>(`/admin/schedules?page=1&per_page=1000&from_date=${scopeFrom}&to_date=${scopeTo}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`), enabled: needFullScope, staleTime: 15_000 });
+  const weekLeavesQ = useQuery({
+    queryKey: ['leave-requests-matrix', branchId, dateRangeParams.from, dateRangeParams.to],
+    queryFn: () => api.list<Record<string, unknown>>(`/admin/leave-requests?page=1&per_page=200&from_date=${dateRangeParams.from}&to_date=${dateRangeParams.to}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`),
+    enabled: section === 'schedules' && viewMode === 'WEEK_MATRIX' && Boolean(dateRangeParams.from),
+    staleTime: 30_000,
+  });
+  const weekOffRequests = useMemo<MatrixOffRequest[]>(() => (weekLeavesQ.data?.data ?? []).map((l) => ({ id: String(l.id || ''), employeeId: String(l.employeeId || l.employee_id || ''), employeeCode: String(l.employeeCode || ''), employeeName: String(l.employeeName || 'Nhân sự'), leaveDate: String(l.leave_date || ''), shiftCode: String(l.shift_code || ''), status: String(l.status || ''), statusLabel: String(l.statusLabel || ''), reason: String(l.reason || '') })), [weekLeavesQ.data]);
 
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
@@ -93,7 +101,7 @@ function SchedulesView() {
         qc.setQueryData(['schedules', viewMode, branchId, shiftCode, status, q, page, dateRangeParams.from, dateRangeParams.to, dateRangeParams.limit], fresh);
         void qc.invalidateQueries({ queryKey: ['schedules'], refetchType: 'none' });
       }
-      await Promise.all([qc.invalidateQueries({ queryKey: ['attendance-sessions'] }), qc.invalidateQueries({ queryKey: ['attendance-sessions-count'] }), qc.invalidateQueries({ queryKey: ['staffing-rules'] }), qc.invalidateQueries({ queryKey: ['shift-templates'] })]);
+      await Promise.all([qc.invalidateQueries({ queryKey: ['leave-requests-matrix'] }), qc.invalidateQueries({ queryKey: ['attendance-sessions'] }), qc.invalidateQueries({ queryKey: ['attendance-sessions-count'] }), qc.invalidateQueries({ queryKey: ['staffing-rules'] }), qc.invalidateQueries({ queryKey: ['shift-templates'] })]);
       message.success('Đã cập nhật lịch làm việc và dữ liệu điểm danh mới nhất');
     } catch (e) {
       message.error(e instanceof ApiClientError ? e.message : 'Làm mới thất bại');
@@ -159,7 +167,7 @@ function SchedulesView() {
             onRefresh={handleManualRefresh}
             refreshing={manualRefreshing || query.isFetching}
             primaryActionLabel={canEdit ? 'Phân ca mới' : undefined}
-            onPrimaryAction={canEdit ? () => { setEditingRow(null); setPresetDate(undefined); setPresetShift(undefined); setModalOpen(true); } : undefined}
+            onPrimaryAction={canEdit ? () => { setEditingRow(null); setPresetDate(undefined); setPresetShift(undefined); setPresetEmpId(undefined); setModalOpen(true); } : undefined}
           />
 
           {canEdit && totalDraftCount > 0 && viewMode !== 'ATTENDANCE' && (
@@ -181,7 +189,7 @@ function SchedulesView() {
           {viewMode === 'ATTENDANCE' ? (
             <AttendanceEventsTable externalFilters={{ q, branchId, shiftCode, status }} />
           ) : viewMode !== 'TABLE' ? (
-            <ScheduleViewsPanel mode={viewMode} selectedBranchId={branchId} assignments={items} canEdit={canEdit} loading={query.isLoading || query.isFetching || manualRefreshing} isPartialFilter={Boolean(q.trim() || status !== 'ALL')} weekStart={weekStart} onWeekStartChange={setWeekStart} calMonth={calMonth} onMonthChange={setCalMonth} onAddAtCell={(dateStr, sCode) => { setEditingRow(null); setPresetDate(dateStr); setPresetShift(sCode); setModalOpen(true); }} onEditItem={openEdit} onViewAttendance={(r) => setAttShiftId(r.id)} />
+            <ScheduleViewsPanel mode={viewMode} selectedBranchId={branchId} assignments={items} offRequests={weekOffRequests} canEdit={canEdit} loading={query.isLoading || query.isFetching || manualRefreshing} isPartialFilter={Boolean(q.trim() || status !== 'ALL')} weekStart={weekStart} onWeekStartChange={setWeekStart} calMonth={calMonth} onMonthChange={setCalMonth} onAddAtCell={(dateStr, sCode, empId) => { setEditingRow(null); setPresetDate(dateStr); setPresetShift(sCode); setPresetEmpId(empId); setModalOpen(true); }} onEditItem={openEdit} onViewAttendance={(r) => setAttShiftId(r.id)} />
           ) : (
             <DataTableCard<ScheduleAssignmentItem>
               columns={buildScheduleColumns({
@@ -192,7 +200,7 @@ function SchedulesView() {
               codeExtractor={(r) => r.employeeCode} onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }} bulkActions={bulkActions}
             />
           )}
-          <ScheduleFormModal open={modalOpen} editing={editingRow} presetDate={presetDate} presetShiftCode={presetShift} employees={employeeOptions} existingAssignments={scopeAssignments} canEdit={canEdit} onClose={() => { setModalOpen(false); setEditingRow(null); }} onViewAttendance={(r) => setAttShiftId(r.id)} />
+          <ScheduleFormModal open={modalOpen} editing={editingRow} presetDate={presetDate} presetShiftCode={presetShift} presetEmployeeId={presetEmpId} employees={employeeOptions} existingAssignments={scopeAssignments} canEdit={canEdit} onClose={() => { setModalOpen(false); setEditingRow(null); }} onViewAttendance={(r) => setAttShiftId(r.id)} />
           <ShiftAttendanceDetailModal assignmentId={attShiftId} onClose={() => setAttShiftId(null)} />
           {decisionModalElement}
         </>

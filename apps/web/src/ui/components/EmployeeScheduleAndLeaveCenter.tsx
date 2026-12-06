@@ -9,6 +9,7 @@ import { LeaveRequestModal, MyShiftRegisterModal, ShiftSwapRequestModal } from '
 import { EmployeeShiftsTable } from './EmployeeShiftsTable';
 import { EmployeeSwapsTable, usePeerSwapDecision } from './EmployeeSwapsTable';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
+import type { MatrixOffRequest } from './schedule-matrix-grouping';
 import { ScheduleRequestDetailModal, type ScheduleDetailTarget } from './ScheduleRequestDetailModal';
 import { ScheduleViewsPanel } from './ScheduleViewsPanel';
 import { useMyAttendanceExtras, useOffWindow, type BranchPeerItem } from './self-attendance-shared';
@@ -59,6 +60,11 @@ export function EmployeeScheduleAndLeaveCenter({
   const showShiftsActions = mode === 'all' || mode === 'shifts';
   const peerSwap = usePeerSwapDecision({ empId, empCode, canSwapShift: canSwap, onSuccess: onRefresh });
   const canPeerRespondDetail = Boolean(detailTarget?.kind === 'swap' && peerSwap.canRespond(detailTarget.record));
+  const matrixOffs: MatrixOffRequest[] = leaves.map((l) => ({
+    id: String(l.id || ''), employeeId: empId, employeeCode: empCode, employeeName: String(l.employeeName || ''),
+    leaveDate: String(l.leave_date || l.leaveDate || ''), shiftCode: String(l.shift_code || l.shiftCode || ''),
+    status: String(l.status || ''), statusLabel: String(l.statusLabel || ''), reason: String(l.reason || ''),
+  }));
 
   return (
     <>
@@ -97,7 +103,7 @@ export function EmployeeScheduleAndLeaveCenter({
                   <Segmented value={viewMode} onChange={(v) => setViewMode(v as ScheduleViewMode)} options={[{ value: 'WEEK_MATRIX', icon: <AppstoreOutlined />, label: 'Lưới Lịch Tuần' }, { value: 'CALENDAR', icon: <CalendarOutlined />, label: 'Lịch Tháng' }, { value: 'TABLE', icon: <TableOutlined />, label: 'Bảng Danh Sách' }]} />
                 </Flex>
                 {viewMode !== 'TABLE' ? (
-                  <ScheduleViewsPanel mode={viewMode} todayDate={todayDate} assignments={shifts as unknown as ScheduleAssignmentItem[]} canEdit={false} loading={refreshing} hideStaffingBadge onAddAtCell={() => { if (canRegister) setAddShiftOpen(true); }} onEditItem={(item) => setDetailTarget({ kind: 'shift', record: item as unknown as Record<string, unknown> })} />
+                  <ScheduleViewsPanel mode={viewMode} todayDate={todayDate} assignments={shifts as unknown as ScheduleAssignmentItem[]} offRequests={matrixOffs} canEdit={false} loading={refreshing} hideStaffingBadge onAddAtCell={() => { if (canRegister) setAddShiftOpen(true); }} onEditItem={(item) => setDetailTarget({ kind: 'shift', record: item as unknown as Record<string, unknown> })} />
                 ) : (
                   <EmployeeShiftsTable shifts={shifts} empId={empId} refreshing={refreshing} onViewDetail={(record) => setDetailTarget({ kind: 'shift', record })} onViewAttendance={setAttShiftId} onRefresh={onRefresh} />
                 )}
