@@ -8,6 +8,7 @@ import {
   type ShiftSwap,
 } from '@umbm/shared';
 import type { AppContext } from '../context.js';
+import { sortNewestFirst } from '../lib/list-query.js';
 import type { BaseRecord } from '../sheets/table-store.js';
 import { readPartitionRegistry } from './data-partition-helpers.js';
 import { loadShiftsAcrossPartitions } from './historical-shifts-loader.js';
@@ -64,7 +65,7 @@ export async function loadCrossPartitionEmployeeShifts(
       if (isMine(s.employee_id) && !s.is_deleted) shiftMap.set(s.id, s);
     }
   }
-  return Array.from(shiftMap.values()).reverse();
+  return sortNewestFirst(Array.from(shiftMap.values()), (s) => s.created_at);
 }
 
 /**
@@ -109,7 +110,7 @@ export async function loadCrossPartitionEmployeeEvents(
       if (isMine(e.employee_id) && !e.is_deleted) eventMap.set(e.id, e);
     }
   }
-  return Array.from(eventMap.values()).reverse();
+  return sortNewestFirst(Array.from(eventMap.values()), (e) => e.server_time || e.created_at);
 }
 
 export async function loadCrossPartitionEmployeeLeaves(
@@ -126,7 +127,7 @@ export async function loadCrossPartitionEmployeeLeaves(
       if (isMine(l.employee_id) && !l.is_deleted) leaveMap.set(l.id, l);
     }
   }
-  return Array.from(leaveMap.values()).reverse();
+  return sortNewestFirst(Array.from(leaveMap.values()), (l) => l.submitted_at || l.created_at);
 }
 
 export async function loadCrossPartitionEmployeeSwaps(
@@ -142,7 +143,7 @@ export async function loadCrossPartitionEmployeeSwaps(
       if (!s.is_deleted && predicate(s)) swapMap.set(s.id, s);
     }
   }
-  return Array.from(swapMap.values()).reverse();
+  return sortNewestFirst(Array.from(swapMap.values()), (s) => s.requested_at || s.created_at);
 }
 
 export function resolveWorkCollectorStores(ctx: AppContext, from: string, to: string) {

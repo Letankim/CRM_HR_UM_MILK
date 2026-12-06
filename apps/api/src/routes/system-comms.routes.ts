@@ -66,7 +66,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     const query = zListQueryBase.extend({ category: z.string().trim().optional() }).parse(request.query ?? {});
     const items = ctx.db.policies.all().map((p) => mapPolicy(p, request.auth?.user));
     return sendPaginated(request, 'Lấy danh sách chính sách vận hành theo phiên bản thành công', paginateAndSort(items, {
-      page: query.page, perPage: query.per_page, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
+      page: query.page, perPage: query.per_page, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
       allowedSortFields: ['created_at', 'effective_from', 'key'], q: query.q,
       searchExtractor: (p) => [p.key, p.description, p.title, p.value_json, p.approved_by, p.creatorName],
       filters: { category: query.category },
@@ -157,7 +157,7 @@ export async function systemCommsRoutes(app: FastifyInstance, ctx: AppContext) {
         actorName: !b.created_by || b.created_by === 'embedded-cron' || b.created_by === 'embedded-worker' || b.created_by === 'system' ? 'Tự động theo lịch hệ thống' : (ctx.db.users.get(b.created_by)?.display_name || 'Quản trị hệ thống'),
       }));
     return sendPaginated(request, 'Lấy lịch sử sao lưu & khôi phục dữ liệu thành công', paginateAndSort(items, {
-      page: query.page, perPage: query.per_page, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
+      page: query.page, perPage: query.per_page, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc',
       allowedSortFields: ['created_at', 'started_at', 'backup_code', 'status'], q: query.q,
       searchExtractor: (b) => [b.backup_code, b.kindLabel, b.started_at, b.status, b.actorName],
       filters: { status: query.status },

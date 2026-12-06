@@ -83,6 +83,8 @@ export async function payrollRoutes(app: FastifyInstance, ctx: AppContext) {
       page: Number(q.page) || 1,
       perPage: Number(q.per_page) || 12,
       maxPerPage: 500,
+      sortBy: q.sort_by,
+      sortOrder: q.sort_order === 'asc' ? 'asc' : q.sort_order === 'desc' ? 'desc' : undefined,
       defaultSortBy: 'created_at',
       defaultSortOrder: 'desc',
       q: q.q,

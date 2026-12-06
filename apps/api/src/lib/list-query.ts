@@ -41,6 +41,32 @@ function compareValues(a: unknown, b: unknown, order: SortOrder): number {
   return String(a).localeCompare(String(b), 'vi', { numeric: true }) * dir;
 }
 
+/** Sắp xếp mảng giảm dần theo mốc thời gian (mới nhất lên đầu; cùng mốc thời điểm thì phần tử sau lên trước). */
+export function sortNewestFirst<T>(
+  items: readonly T[],
+  getTimestamp: (item: T) => string | null | undefined,
+): T[] {
+  return items
+    .map((item, idx) => {
+      const raw = (getTimestamp(item) ?? '').trim();
+      const ms = raw ? Date.parse(raw) : Number.NaN;
+      return { item, idx, raw, ms: Number.isNaN(ms) ? null : ms };
+    })
+    .sort((a, b) => {
+      if (a.ms !== null && b.ms !== null) {
+        if (a.ms !== b.ms) return b.ms - a.ms;
+      } else if (a.ms !== null) return -1;
+      else if (b.ms !== null) return 1;
+      if (a.raw !== b.raw) {
+        if (!a.raw) return 1;
+        if (!b.raw) return -1;
+        return b.raw.localeCompare(a.raw);
+      }
+      return b.idx - a.idx;
+    })
+    .map((entry) => entry.item);
+}
+
 /**
  * Bộ máy xử lý tìm kiếm (q), lọc đa trường (filters), sắp xếp (sort_by, sort_order)
  * và phân trang (page, per_page) chuẩn hóa cho mọi danh sách dữ liệu.
@@ -89,7 +115,7 @@ export function paginateAndSort<T extends object>(
     }
   }
 
-  // 3. Sắp xếp (so sánh giá trị/mốc thời gian thực tế trước, cùng thời điểm thì dòng mới hơn ở đầu khi desc)
+  // 3. Sắp xếp (so sánh trường mục tiêu trước; bằng nhau thì ưu tiên created_at mới nhất rồi dòng sau)
   filtered.sort((a, b) => {
     const cmp = compareValues(
       (a.item as Record<string, unknown>)[sortBy],
@@ -97,6 +123,14 @@ export function paginateAndSort<T extends object>(
       sortOrder,
     );
     if (cmp !== 0) return cmp;
+    if (sortBy !== 'created_at') {
+      const createdCmp = compareValues(
+        (a.item as Record<string, unknown>).created_at,
+        (b.item as Record<string, unknown>).created_at,
+        'desc',
+      );
+      if (createdCmp !== 0) return createdCmp;
+    }
     return sortOrder === 'asc' ? a.idx - b.idx : b.idx - a.idx;
   });
 
