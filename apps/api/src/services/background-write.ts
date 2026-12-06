@@ -60,6 +60,22 @@ export async function flushBackgroundSideEffects(timeoutMs = 5000): Promise<void
   }
 }
 
+export async function runInBatches<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<unknown>,
+): Promise<void> {
+  const step = Math.max(1, concurrency);
+  for (let i = 0; i < items.length; i += step) {
+    await Promise.all(items.slice(i, i + step).map(worker));
+    if (i + step < items.length) await new Promise<void>((r) => setImmediate(r));
+  }
+}
+
+export function isMemoryPressureHigh(thresholdMb = 390): boolean {
+  return process.memoryUsage().rss > thresholdMb * 1024 * 1024;
+}
+
 export async function loadDatabaseWithRetry(
   load: () => Promise<void>,
   isFatal: (err: unknown) => boolean,

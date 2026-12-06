@@ -12,11 +12,22 @@ interface SmtpRelayBody {
   mail?: { to?: string; subject?: string; html?: string };
 }
 
+const stripQuotes = (v?: string): string => (v || '').trim().replace(/^["']+|["']+$/g, '').trim();
+
 function verifyRelaySecret(provided: string | null): boolean {
-  const expected = (process.env.SMTP_RELAY_SECRET || process.env.INTERNAL_API_TOKEN || '').trim();
-  const clean = (provided || '').trim();
+  const expected = stripQuotes(process.env.SMTP_RELAY_SECRET) || stripQuotes(process.env.INTERNAL_API_TOKEN);
+  const clean = stripQuotes(provided || '');
   if (!expected || !clean) return false;
   return timingSafeEqual(createHash('sha256').update(clean, 'utf8').digest(), createHash('sha256').update(expected, 'utf8').digest());
+}
+
+function classifySmtpRelayError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/SMTP lỗi \((535|534)\)/.test(msg)) return 'Xác thực SMTP thất bại (535) — kiểm tra lại EMAIL_FROM_ADDRESS và App Password 16 ký tự trên Vercel';
+  if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return 'Không tìm thấy máy chủ SMTP_HOST — kiểm tra lại cấu hình SMTP_HOST trên Vercel';
+  if (/wrong version number|ERR_SSL|EPROTO/i.test(msg)) return 'Lỗi bắt tay TLS — kiểm tra lại SMTP_PORT=465 trên Vercel';
+  if (/Quá thời gian|Hết thời gian|ETIMEDOUT/i.test(msg)) return 'Quá thời gian kết nối tới máy chủ SMTP từ trạm trung chuyển';
+  return 'Không thể gửi email qua trạm trung chuyển lúc này';
 }
 
 const encodeMimeWord = (text: string): string => `=?UTF-8?B?${Buffer.from(text.replace(/[\r\n]+/g, ' '), 'utf8').toString('base64')}?=`;
@@ -105,18 +116,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Thông tin người nhận hoặc nội dung email không hợp lệ' }, { status: 400 });
     }
 
-    const host = (process.env.SMTP_HOST || '').trim();
-    const port = Number.parseInt((process.env.SMTP_PORT || '').trim(), 10);
-    const user = (process.env.EMAIL_FROM_ADDRESS || '').trim();
-    const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
-    const fromName = (process.env.EMAIL_FROM_NAME || 'Ụm Bò Milk HR').trim();
+    const host = stripQuotes(process.env.SMTP_HOST);
+    const port = Number.parseInt(stripQuotes(process.env.SMTP_PORT), 10);
+    const user = stripQuotes(process.env.EMAIL_FROM_ADDRESS);
+    const pass = stripQuotes(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+    const fromName = stripQuotes(process.env.EMAIL_FROM_NAME) || 'Ụm Bò Milk HR';
     if (!host || !Number.isInteger(port) || port <= 0 || !user || !pass || /[\r\n<>]/.test(user) || !SAFE_EMAIL_RE.test(user)) {
       return NextResponse.json({ success: false, message: 'Chưa cấu hình đầy đủ biến môi trường SMTP tại trạm trung chuyển' }, { status: 500 });
     }
 
     await deliverSmtpTls({ host, port, user, pass, fromName }, { to, subject, html });
     return NextResponse.json({ success: true, message: 'Đã gửi email qua trạm trung chuyển HTTPS thành công' });
-  } catch {
-    return NextResponse.json({ success: false, message: 'Không thể gửi email qua trạm trung chuyển lúc này' }, { status: 502 });
+  } catch (err) {
+    console.error('[smtp-relay]', err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ success: false, message: classifySmtpRelayError(err) }, { status: 502 });
   }
 }

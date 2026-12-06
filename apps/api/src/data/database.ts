@@ -1,5 +1,6 @@
 import * as S from '@umbm/shared';
 import { Errors } from '../lib/errors.js';
+import { isMemoryPressureHigh, runInBatches } from '../services/background-write.js';
 import type { SheetsGateway } from '../sheets/gateway.js';
 import { TableStore, type BaseRecord } from '../sheets/table-store.js';
 import type { WriteQueue } from '../sheets/write-queue.js';
@@ -52,9 +53,11 @@ export class Database {
   partitionMonth = '';
   private timer: NodeJS.Timeout | null = null;
   private refreshCursor = 0;
+  private refreshing = false;
   private lastRefreshError: string | null = null;
   private ready = false;
   private readyPromise: Promise<void> | null = null;
+  private bootGate: Promise<void> | null = null;
 
   constructor(readonly gateway: SheetsGateway, readonly queue: WriteQueue, readonly ids: SpreadsheetIds) {
     const core = S.SPREADSHEETS.CORE.tabs, hr = S.SPREADSHEETS.HR.tabs, sched = S.SPREADSHEETS.SCHEDULE.tabs;
@@ -112,15 +115,7 @@ export class Database {
   }
 
   private get stores() {
-    return [
-      this.users, this.branches, this.shiftTemplates, this.staffingRules, this.policies, this.systemSettings, this.maintenance,
-      this.candidates, this.interviews, this.employees, this.employeeStageHistory, this.testBank, this.testAssignments, this.testAttempts,
-      this.shiftAssignments, this.leaveRequests, this.shiftSwaps, this.scheduleWeeks,
-      this.attendanceEvents, this.attendanceAdjustments,
-      this.payRates, this.payPeriods, this.payrollItems, this.payrollSnapshots, this.payslips, this.payslipRevisions, this.payments, this.revenueInputs,
-      this.notifications, this.campaigns, this.announcements, this.deliveryLogs, this.mediaAssets, this.supportTickets,
-      this.deadLetters, this.backupLog, this.operationJournal,
-    ];
+    return [this.users, this.branches, this.shiftTemplates, this.staffingRules, this.policies, this.systemSettings, this.maintenance, this.candidates, this.interviews, this.employees, this.employeeStageHistory, this.testBank, this.testAssignments, this.testAttempts, this.shiftAssignments, this.leaveRequests, this.shiftSwaps, this.scheduleWeeks, this.attendanceEvents, this.attendanceAdjustments, this.payRates, this.payPeriods, this.payrollItems, this.payrollSnapshots, this.payslips, this.payslipRevisions, this.payments, this.revenueInputs, this.notifications, this.campaigns, this.announcements, this.deliveryLogs, this.mediaAssets, this.supportTickets, this.deadLetters, this.backupLog, this.operationJournal];
   }
 
   audit(date: Date = new Date()): Promise<TableStore<AuditRow>> {
@@ -145,7 +140,7 @@ export class Database {
     if (this.readyPromise) return this.readyPromise;
     this.readyPromise = (async () => {
       const monthly = new Set<unknown>(this.monthlyStores().map((m) => m.store));
-      await Promise.all(this.stores.filter((s) => !monthly.has(s)).map((s) => s.load()));
+      await runInBatches(this.stores.filter((s) => !monthly.has(s)), 6, (s) => s.load());
       const month = this.systemSettings.find((s) => s.key === S.OPERATION_SETTING_KEYS.DATA_PARTITION_MONTH)?.value.trim() ?? '';
       this.partitionMonth = S.PARTITION_MONTH_REGEX.test(month) ? month : '';
       const reg = S.parsePartitionRegistry(this.systemSettings.find((s) => s.key === S.OPERATION_SETTING_KEYS.DATA_PARTITIONS_REGISTRY)?.value);
@@ -154,19 +149,16 @@ export class Database {
       if (this.partitionMonth) {
         try {
           const descs = this.monthlyStores();
-          const prepared = await Promise.all(descs.map((m) => {
-            const target = entry?.mode === 'MONTHLY_FILE' ? { spreadsheetId: entry.spreadsheetId, tab: m.base } : { spreadsheetId: m.defaultSpreadsheetId, tab: S.partitionTabName(m.base, this.partitionMonth) };
-            return (m.store as unknown as TableStore<BaseRecord>).prepareTarget(target);
-          }));
+          const prepared = await Promise.all(descs.map((m) => (m.store as unknown as TableStore<BaseRecord>).prepareTarget(
+            entry?.mode === 'MONTHLY_FILE' ? { spreadsheetId: entry.spreadsheetId, tab: m.base } : { spreadsheetId: m.defaultSpreadsheetId, tab: S.partitionTabName(m.base, this.partitionMonth) },
+          )));
           descs.forEach((m, i) => (m.store as unknown as TableStore<BaseRecord>).commitPreparedTarget(prepared[i]!));
         } catch (err) {
           bootPartitionError = `Không thể nạp tệp dữ liệu tháng ${this.partitionMonth} (${(err as Error).message}), hệ thống tạm quay về tệp gốc`;
           this.partitionMonth = '';
           await Promise.all(this.monthlyStores().map((m) => m.store.load()));
         }
-      } else {
-        await Promise.all(this.monthlyStores().map((m) => m.store.load()));
-      }
+      } else await Promise.all(this.monthlyStores().map((m) => m.store.load()));
       await this.audit();
       this.lastRefreshError = bootPartitionError;
       this.ready = true;
@@ -175,9 +167,11 @@ export class Database {
   }
 
   setBootError(msg: string | null): void { this.lastRefreshError = msg; }
+  setBootGate(gate: Promise<void> | null): void { this.bootGate = gate; }
   isReady(): boolean { return this.ready; }
   async waitReady(): Promise<void> {
     if (this.ready) return;
+    if (this.bootGate) await this.bootGate;
     if (this.readyPromise) await this.readyPromise;
     if (!this.ready && this.lastRefreshError) throw Errors.syncPending(this.lastRefreshError);
   }
@@ -193,15 +187,17 @@ export class Database {
     ];
     const cooldownMs = Math.max(30_000, intervalSeconds * 1000);
     this.timer = setInterval(async () => {
+      if (this.refreshing || isMemoryPressureHigh()) return;
+      this.refreshing = true;
       try {
-        const group = groups[this.refreshCursor % groups.length] ?? [];
+        const group = (groups[this.refreshCursor % groups.length] ?? []) as unknown as readonly TableStore<BaseRecord>[];
         this.refreshCursor = (this.refreshCursor + 1) % groups.length;
-        await Promise.all(group.map((s) => s.refreshIfIdle(cooldownMs)));
+        await runInBatches(group, 3, (s) => s.refreshIfIdle(cooldownMs));
         this.lastRefreshError = null;
       } catch (error) {
         this.lastRefreshError = (error as Error).message;
         log.error({ err: error }, 'Làm mới cache Google Sheets thất bại');
-      }
+      } finally { this.refreshing = false; }
     }, intervalSeconds * 1000);
     this.timer.unref();
   }

@@ -14,6 +14,8 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
   readonly pool: pg.Pool;
   readonly worker: PostgresOutboxWorker;
   private mode: DualStorageMode = 'PG_PRIMARY';
+  private initializing = false;
+  private initPromise: Promise<void> | null = null;
   private simulatedOffline = false;
   private lastFallbackReason: string | null = null;
   private lastRecoveredAt: string | null = null;
@@ -28,15 +30,39 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
     this.worker = new PostgresOutboxWorker(this.pool, this.remote, () => this.mode === 'PG_PRIMARY' && !this.simulatedOffline, outboxIntervalMs);
   }
 
-  static async connectOrFallback(remote: SheetsGateway, connectionString: string, outboxIntervalMs = 1200, poolMax?: number): Promise<PostgresSyncedSheetsGateway | null> {
+  static createDeferred(remote: SheetsGateway, connectionString: string, outboxIntervalMs = 1200, poolMax?: number): PostgresSyncedSheetsGateway | null {
     const cfg = parsePostgresConfig(connectionString, poolMax);
     if (!cfg) return null;
     const gw = new PostgresSyncedSheetsGateway(remote, cfg, outboxIntervalMs);
-    try {
-      await ensureDatabaseExists(cfg);
-      await ensurePostgresSchema(gw.pool);
-      gw.worker.start();
-    } catch (err) { gw.enterFallback(err); }
+    gw.initializing = true;
+    gw.mode = 'PG_RECOVERING';
+    return gw;
+  }
+
+  private async ensureConnectedAndSchema(): Promise<void> {
+    try { await this.pool.query('SELECT 1'); }
+    catch (err) {
+      if ((err as { code?: string })?.code === '3D000') await ensureDatabaseExists(this.config);
+      else throw err;
+    }
+    await ensurePostgresSchema(this.pool);
+  }
+
+  async initialize(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = (async () => {
+      try {
+        await this.ensureConnectedAndSchema();
+        this.mode = 'PG_PRIMARY'; this.initializing = false; this.worker.start();
+      } catch (err) { this.initializing = false; this.enterFallback(err); }
+    })();
+    return this.initPromise;
+  }
+
+  static async connectOrFallback(remote: SheetsGateway, connectionString: string, outboxIntervalMs = 1200, poolMax?: number): Promise<PostgresSyncedSheetsGateway | null> {
+    const gw = PostgresSyncedSheetsGateway.createDeferred(remote, connectionString, outboxIntervalMs, poolMax);
+    if (!gw) return null;
+    await gw.initialize();
     return gw;
   }
 
@@ -52,9 +78,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
     this.lastFallbackReason = (err as Error)?.message || String(err);
     if (this.mode !== 'SHEETS_FALLBACK') this.mode = 'SHEETS_FALLBACK';
     if (!this.recoveryTimer) {
-      this.recoveryTimer = setInterval(() => {
-        if (!this.simulatedOffline) void this.tryRecoverNow().catch(() => undefined);
-      }, 5000);
+      this.recoveryTimer = setInterval(() => { if (!this.simulatedOffline) void this.tryRecoverNow().catch(() => undefined); }, 5000);
       this.recoveryTimer.unref?.();
     }
   }
@@ -66,8 +90,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
 
     this.recoveringPromise = (async () => {
       try {
-        await ensureDatabaseExists(this.config);
-        await ensurePostgresSchema(this.pool);
+        await this.ensureConnectedAndSchema();
         this.mode = 'PG_RECOVERING';
         for (const [key, seq] of Array.from(this.dirtyTabs.entries())) {
           const [sid, tab] = key.split('::');
@@ -99,15 +122,9 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
     }
   }
 
-  readTab(sid: string, tab: string): Promise<string[][]> {
-    return this.runWithFailover(sid, tab, false, () => pgReadTab(this.pool, this.remote, sid, tab), () => this.remote.readTab(sid, tab));
-  }
-  readRow(sid: string, tab: string, row: number, width: number): Promise<string[]> {
-    return this.runWithFailover(sid, tab, false, () => pgReadRow(this.pool, this.remote, sid, tab, row, width), () => this.remote.readRow(sid, tab, row, width));
-  }
-  async ensureTab(sid: string, tab: string, headers: readonly string[]): Promise<void> {
-    return this.runWithFailover(sid, tab, true, async () => { if (await pgEnsureTab(this.pool, sid, tab, headers)) this.worker.wake(); }, () => this.remote.ensureTab(sid, tab, headers));
-  }
+  readTab(sid: string, tab: string): Promise<string[][]> { return this.runWithFailover(sid, tab, false, () => pgReadTab(this.pool, this.remote, sid, tab), () => this.remote.readTab(sid, tab)); }
+  readRow(sid: string, tab: string, row: number, width: number): Promise<string[]> { return this.runWithFailover(sid, tab, false, () => pgReadRow(this.pool, this.remote, sid, tab, row, width), () => this.remote.readRow(sid, tab, row, width)); }
+  async ensureTab(sid: string, tab: string, headers: readonly string[]): Promise<void> { return this.runWithFailover(sid, tab, true, async () => { if (await pgEnsureTab(this.pool, sid, tab, headers)) this.worker.wake(); }, () => this.remote.ensureTab(sid, tab, headers)); }
   async appendRows(sid: string, tab: string, rows: string[][]): Promise<number> {
     if (rows.length === 0) return 2;
     return this.runWithFailover(sid, tab, true, async () => { const r = await pgAppendRows(this.pool, this.remote, sid, tab, rows); this.worker.wake(); return r; }, () => this.remote.appendRows(sid, tab, rows));
@@ -120,11 +137,7 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
     if (items.length === 0) return;
     return this.runWithFailover(sid, tab, true, async () => { await pgBatchUpdateRows(this.pool, sid, tab, items); this.worker.wake(); }, () => this.remote.batchUpdateRows(sid, tab, items));
   }
-
-  async listTabs(spreadsheetId: string): Promise<string[]> {
-    return this.remote.listTabs(spreadsheetId);
-  }
-
+  async listTabs(spreadsheetId: string): Promise<string[]> { return this.remote.listTabs(spreadsheetId); }
   async createMonthlySpreadsheet(params: CreateMonthlySpreadsheetParams): Promise<CreatedMonthlySpreadsheet> {
     const created = await this.remote.createMonthlySpreadsheet(params);
     for (const t of params.tabs) await this.ensureTab(created.spreadsheetId, t.name, t.headers);
@@ -137,11 +150,14 @@ export class PostgresSyncedSheetsGateway implements SheetsGateway {
 
   async pingPostgres(timeoutMs = 3500): Promise<PostgresKeepAlivePing> {
     const t0 = performance.now();
+    if (this.initializing) return { enabled: true, alive: false, mode: 'PG_RECOVERING', latency_ms: 0, checked_at: new Date().toISOString() };
     if (this.simulatedOffline) return { enabled: true, alive: false, mode: this.mode, latency_ms: 0, checked_at: new Date().toISOString() };
     let timer: NodeJS.Timeout | undefined;
     try {
+      const pingQ = this.pool.query('SELECT 1 AS alive');
+      pingQ.catch(() => undefined);
       await Promise.race([
-        this.pool.query('SELECT 1 AS alive'),
+        pingQ,
         new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('PostgreSQL ping timeout')), timeoutMs); timer.unref?.(); }),
       ]);
       if (this.mode !== 'PG_PRIMARY') void this.tryRecoverNow().catch(() => undefined);
