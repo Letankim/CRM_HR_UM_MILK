@@ -57,13 +57,14 @@ export function resolveSwapAllowance(opts: {
   };
 }
 
-export function formatSwapAllowanceSummary(s: Pick<ShiftSwap, 'status' | 'allowance_eligible' | 'allowance_amount_vnd'>): string {
+export function formatSwapAllowanceSummary(s: Pick<ShiftSwap, 'status' | 'kind' | 'allowance_eligible' | 'allowance_amount_vnd'>): string {
   if (s.status === 'APPROVED') {
     const amt = s.allowance_eligible ? Math.max(0, Math.round(Number(s.allowance_amount_vnd ?? 0))) : 0;
     return s.allowance_eligible && amt > 0 ? `+${amt.toLocaleString('vi-VN')} đ` : 'Không phụ cấp (0 đ)';
   }
-  if (s.status === 'REJECTED' || s.status === 'PEER_DECLINED' || s.status === 'CANCELLED') return 'Không áp dụng';
-  return `Chờ duyệt (MĐ ${SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd.toLocaleString('vi-VN')} đ)`;
+  if (s.status === 'REJECTED' || s.status === 'PEER_DECLINED' || s.status === 'CANCELLED' || s.kind === 'SWAP') return 'Không áp dụng';
+  const def = SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd.toLocaleString('vi-VN');
+  return s.status === 'PEER_ACCEPTED' ? `Chờ duyệt (MĐ ${def} đ)` : `MĐ +${def} đ`;
 }
 
 export function mapShiftSwapRecord(ctx: AppContext, s: ShiftSwap, fallbackBranch?: Branch) {
@@ -73,9 +74,10 @@ export function mapShiftSwapRecord(ctx: AppContext, s: ShiftSwap, fallbackBranch
   const branchId = branch?.id ?? s.branch_id;
   const isApproved = s.status === 'APPROVED';
   const isDispatch = s.kind === 'HR_DISPATCH';
+  const isSwap = s.kind === 'SWAP';
   const effAmt = (isApproved || isDispatch)
     ? (s.allowance_eligible ? Math.max(0, Math.round(Number(s.allowance_amount_vnd ?? 0))) : 0)
-    : Math.max(0, Math.round(Number(s.allowance_amount_vnd ?? SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd)));
+    : isSwap ? 0 : Math.max(0, Math.round(Number(s.allowance_amount_vnd ?? SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd)));
   const effEligible = (isApproved || isDispatch) ? Boolean(s.allowance_eligible && effAmt > 0) : false;
 
   return {
@@ -95,7 +97,7 @@ export function mapShiftSwapRecord(ctx: AppContext, s: ShiftSwap, fallbackBranch
     toShiftDetails: s.kind === 'SWAP' && s.to_assignment_id ? resolveShiftTimeDetails(ctx, s.to_shift_code, s.to_assignment_id, branchId, s.peer_id, s.to_work_date) : null,
     allowanceEligible: effEligible,
     allowanceAmountVnd: isApproved ? effAmt : 0,
-    allowanceLabel: formatSwapAllowanceSummary({ status: s.status, allowance_eligible: effEligible, allowance_amount_vnd: effAmt }),
+    allowanceLabel: formatSwapAllowanceSummary({ status: s.status, kind: s.kind, allowance_eligible: effEligible, allowance_amount_vnd: effAmt }),
   };
 }
 

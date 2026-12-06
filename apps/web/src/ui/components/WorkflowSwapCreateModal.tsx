@@ -157,7 +157,7 @@ export function WorkflowSwapCreateModal({ open, employees, assignments, branches
             : isDispatch
             ? 'Chọn Ca làm việc cần người thay khẩn cấp (hoặc Chi nhánh + Ngày + Khung ca) để phát lệnh lên Bảng tin chi nhánh. Khi nhân viên chính thức tại cửa hàng bấm Nhận ca, hệ thống sẽ thay thế trực tiếp ca đó sang người nhận và cộng +30.000đ/ca.'
             : kind === 'SWAP' ? 'Đổi ca 2 chiều giữa 2 Nhân viên Chính thức cùng chi nhánh (không cộng phụ cấp đổi ca). Khi đồng nghiệp đồng ý, lịch được đổi ngay.'
-            : 'Nhường ca giữa các Nhân viên Chính thức cùng chi nhánh (không cộng phụ cấp đổi ca). Nếu người nhận vượt 2 ca/ngày sẽ chờ HR duyệt.'}
+            : 'Nhường ca giữa các Nhân viên Chính thức cùng chi nhánh (người nhận ca được cộng phụ cấp +30.000đ/ca). Nếu người nhận vượt 2 ca/ngày sẽ chờ HR duyệt.'}
         />
 
         {isSupport && (

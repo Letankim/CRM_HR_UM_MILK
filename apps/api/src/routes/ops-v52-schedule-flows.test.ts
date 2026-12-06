@@ -3,6 +3,7 @@ import { mondayOfWeek } from '@umbm/shared';
 import { DEMO_PIN } from '../data/memory-seed.js';
 import { dayjs } from '../lib/time.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
+import { collectWorkEntries } from '../services/payroll-work-collector.js';
 import { buildTestApp, type TestAppContext } from '../test-utils/build-test-app.js';
 import { buildAttendanceFolderSegments, buildShiftFolderName } from './attendance-photo-storage.js';
 
@@ -145,13 +146,20 @@ describe('Ops V5.2 — Chốt lịch tuần & tự động sắp ca theo ca mặ
     expect((await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nv2, payload: { kind: 'GIVE', requester_id: giver.id, peer_id: prob.id, from_assignment_id: shift.id, reason: 'Nhường cho thử việc' } })).statusCode).toBe(400);
     const give = await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nv2, payload: { kind: 'GIVE', requester_id: giver.id, peer_id: receiverId, from_assignment_id: shift.id, reason: 'Có việc gấp' } });
     expect(give.statusCode).toBe(201);
+    expect(give.json().data.allowanceLabel).toBe('MĐ +30.000 đ');
     expect((await t.app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${give.json().data.id}/peer-respond`, headers: nv1, payload: { version: give.json().data.version, accept: true } })).statusCode).toBe(403);
     const accept = await t.app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${give.json().data.id}/peer-respond`, headers: nvRec, payload: { version: give.json().data.version, accept: true } });
     expect(accept.statusCode).toBe(200);
     expect(accept.json().data.status).toBe('APPROVED');
-    expect(accept.json().data.allowance_eligible).toBe(false);
-    expect(accept.json().data.allowance_amount_vnd).toBe(0);
+    expect(accept.json().data.allowance_eligible).toBe(true);
+    expect(accept.json().data.allowance_amount_vnd).toBe(30000);
+    expect(accept.json().data.allowanceLabel).toBe('+30.000 đ');
+    expect(accept.json().message).toContain('30.000');
     expect(t.db.shiftAssignments.get(shift.id)?.employee_id).toBe(receiverId);
+    await t.db.shiftAssignments.update(shift.id, t.db.shiftAssignments.get(shift.id)!.version, { status: 'COMPLETED' }, 'test');
+    const recLog = collectWorkEntries(t.ctx, receiverId, day(40), day(40)).shiftLogs.find((l) => l.assignmentId === shift.id);
+    expect(recLog?.isSwapIn).toBe(true);
+    expect(recLog?.swapAllowanceVnd).toBe(30000);
   });
 
   it('Đổi ca 2 chiều giữa 2 NV chính thức tự cập nhật không qua HR; Nhường ca thứ 3 trong ngày bắt buộc qua HR duyệt / từ chối', async () => {
@@ -167,9 +175,12 @@ describe('Ops V5.2 — Chốt lịch tuần & tự động sắp ca theo ca mặ
     const sB = (await t.app.inject({ method: 'POST', url: '/api/admin/schedules', headers: hr, payload: { employee_id: offBId, work_date: dSwap, shift_code: 'CA_CHIEU', status: 'PUBLISHED' } })).json().data;
     const swapReq = await t.app.inject({ method: 'POST', url: '/api/admin/shift-swaps', headers: nvA, payload: { kind: 'SWAP', requester_id: offA.id, peer_id: offBId, from_assignment_id: sA.id, to_assignment_id: sB.id, reason: 'Đổi ca sáng chiều' } });
     expect(swapReq.statusCode).toBe(201);
+    expect(swapReq.json().data.allowanceLabel).toBe('Không áp dụng');
     const swapAcc = await t.app.inject({ method: 'POST', url: `/api/admin/shift-swaps/${swapReq.json().data.id}/peer-respond`, headers: nvB, payload: { version: swapReq.json().data.version, accept: true } });
     expect(swapAcc.statusCode).toBe(200);
     expect(swapAcc.json().data.status).toBe('APPROVED');
+    expect(swapAcc.json().data.allowance_eligible).toBe(false);
+    expect(swapAcc.json().data.allowance_amount_vnd).toBe(0);
     expect(t.db.shiftAssignments.get(sA.id)?.employee_id).toBe(offBId);
     expect(t.db.shiftAssignments.get(sB.id)?.employee_id).toBe(offA.id);
 
