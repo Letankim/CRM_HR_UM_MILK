@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { evaluateOffWindow, isEmployeeRole, mondayOfWeek, REQUEST_STATUS_LABELS, zListQueryBase, type Employee, type LeaveRequest, type ShiftAssignment, type ShiftSwap } from '@umbm/shared';
+import { evaluateOffWindow, isEmployeeRole, mondayOfWeek, zListQueryBase, type Employee, type LeaveRequest, type ShiftAssignment, type ShiftSwap } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
@@ -22,6 +22,7 @@ import { isVipOffWindowActive } from '../services/weekly-off-gate.service.js';
 import { extractMonthKeyFromDate, findPartitionAwareRecord, getCachedPartitionStore, getPartitionStore, insertPartitionAwareRecord, nextPartitionCode, resolveTargetMonthForRecord } from '../services/partition-write-router.js';
 import { emitScheduleRealtime, healBranchConsistency, resolveEmployeeBranchId, resolveShiftTimeDetails } from './account-employee-sync.js';
 import { findLinkedEmployeeForUser } from './employee-mapper.js';
+import { loadLeavesAcrossPartitionsForRange, mapFilteredLeaveRequests } from './leave-query-helper.js';
 import { assertEmergencyLeaveAllowed, executeEmergencyLeaveSaga, registerLeaveRequestGateRoutes } from './leave-requests.routes.js';
 
 const zYmd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày nghỉ phải theo định dạng YYYY-MM-DD');
@@ -33,7 +34,10 @@ const zCreateLeaveBody = z.object({
   status: z.enum(['DRAFT', 'PENDING', 'APPROVED']).optional(),
 });
 const zDecideLeaveBody = z.object({ version: z.coerce.number().int().min(1), decision: z.enum(['APPROVED', 'REJECTED']), decision_reason: z.string().trim().max(300).optional().default('') });
-const zWorkflowQuery = zListQueryBase.extend({ branch_id: z.string().trim().optional(), status: z.string().trim().optional(), from_date: z.string().trim().optional(), to_date: z.string().trim().optional() });
+const zWorkflowQuery = zListQueryBase.extend({
+  per_page: z.coerce.number().int().min(1, 'Số dòng mỗi trang tối thiểu là 1').max(500, 'Số dòng mỗi trang tối đa là 500').default(15),
+  branch_id: z.string().trim().optional(), status: z.string().trim().optional(), from_date: z.string().trim().optional(), to_date: z.string().trim().optional(), lite: z.enum(['0', '1', 'true', 'false']).optional(),
+});
 const ACTIVE_LEAVE = (s: string) => s !== 'REJECTED' && s !== 'CANCELLED', vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
 
 function assertSelfLeaveAllowed(ctx: AppContext, emp: Employee, leaveDate: string): { limit: number; used: number } {
@@ -69,17 +73,13 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
   };
   app.get('/api/admin/leave-requests', { preHandler: requirePermission('schedule.read', 'leave.approve', 'self.leave') }, async (request) => {
     await runBackgroundSideEffect(() => healBranchConsistency(ctx));
-    const query = zWorkflowQuery.parse(request.query ?? {}), scoped = filterByBranch(request, ctx.db.leaveRequests.all(), (r) => resolveEmployeeBranchId(ctx, r.employee_id, r.branch_id));
-    const mapped = scoped.map((r) => {
-      const emp = ctx.db.employees.get(r.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === r.employee_id);
-      const branch = (emp ? ctx.db.branches.get(emp.branch_id) : undefined) ?? ctx.db.branches.get(r.branch_id), bId = branch?.id ?? r.branch_id;
-      const offConflict = evaluateLeaveRequestConflict(ctx, r);
-      const staffing = ACTIVE_LEAVE(r.status)
-        ? { staffing_after_leave: offConflict.remainingGroupStaff, min_staff_required: offConflict.minStaffRequired }
-        : computeLeaveStaffing(bId, r.leave_date, r.shift_code, emp?.id ?? r.employee_id);
-      return { ...r, ...resolveShiftTimeDetails(ctx, r.shift_code, r.assignment_id, bId, r.employee_id, r.leave_date), ...staffing, offConflict, branch_id: bId, employeeId: emp?.id ?? r.employee_id, employeeCode: emp?.employee_code ?? r.employee_id, employeeName: emp?.full_name ?? 'Nhân sự', branchName: branch?.name ?? 'Chi nhánh', statusLabel: REQUEST_STATUS_LABELS[r.status], weekStart: mondayOfWeek(r.leave_date) };
-    }).filter((r) => (!query.branch_id || query.branch_id === 'ALL' || r.branch_id === query.branch_id) && (!query.status || query.status === 'ALL' || r.status === query.status) && (!query.from_date || r.leave_date >= query.from_date) && (!query.to_date || r.leave_date <= query.to_date));
-    return sendPaginated(request, 'Lấy danh sách đơn đăng ký nghỉ OFF thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'leave_date', 'status'], q: query.q, searchExtractor: (i) => [i.request_code, i.employeeCode, i.employeeName, i.reason, i.leave_date], filters: { branch_id: query.branch_id, status: query.status } }));
+    const query = zWorkflowQuery.parse(request.query ?? {});
+    const rawLeaves = await loadLeavesAcrossPartitionsForRange(ctx, query.from_date, query.to_date);
+    const branchFiltered = filterByBranch(request, rawLeaves, (r) => resolveEmployeeBranchId(ctx, r.employee_id, r.branch_id))
+      .filter((r) => (!query.branch_id || query.branch_id === 'ALL' || resolveEmployeeBranchId(ctx, r.employee_id, r.branch_id) === query.branch_id) && (!query.status || query.status === 'ALL' || r.status === query.status) && (!query.from_date || r.leave_date >= query.from_date) && (!query.to_date || r.leave_date <= query.to_date));
+    const lite = query.lite === '1' || query.lite === 'true';
+    const mapped = mapFilteredLeaveRequests(ctx, branchFiltered, { lite, computeLeaveStaffing });
+    return sendPaginated(request, 'Lấy danh sách đơn đăng ký nghỉ OFF thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, maxPerPage: 500, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'leave_date', 'status'], q: query.q, searchExtractor: (i) => [i.request_code, i.employeeCode, i.employeeName, i.reason, i.leave_date], filters: { branch_id: query.branch_id, status: query.status } }));
   });
 
   app.post('/api/admin/leave-requests', { preHandler: requireAuth() }, async (request, reply) => {
