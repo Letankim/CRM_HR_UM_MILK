@@ -8,7 +8,7 @@ import { useShiftTemplates } from '../hooks/useShiftTemplates';
 import { computePerBranchStaffingBadges, useStaffingRules } from '../hooks/useStaffingRules';
 import { BRAND } from '../theme';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
-import { MatrixEmployeeLeftCell, MatrixShiftGroupLeftCell, ScheduleMatrixTableHead } from './ScheduleMatrixParts';
+import { MatrixEmployeeLeftCell, MatrixShiftGroupLeftCell, MatrixShiftSeparatorRow, ScheduleMatrixTableHead } from './ScheduleMatrixParts';
 import { ScheduleEmployeeDayCell, ScheduleMatrixLegend } from './ScheduleWeekMatrixCells';
 import {
   buildShiftEmployeeGroups,
@@ -101,7 +101,7 @@ export function ScheduleWeekMatrix({
           <Space size={8} wrap>
             <Typography.Text strong>Lưới Lịch Tuần ({weekStart.format('DD/MM/YYYY')} – {weekStart.add(6, 'day').format('DD/MM/YYYY')})</Typography.Text>
             {isCurrentWeek && <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Tuần hiện tại</Tag>}
-            {canEdit ? <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Bấm ô Có ca hoặc OFF để thêm / sửa</Tag> : <Tag style={{ borderRadius: 2, margin: 0 }}>Chế độ xem lịch (Chỉ đọc)</Tag>}
+            {canEdit ? <Tag color="blue" style={{ borderRadius: 2, margin: 0 }}>Bấm ô Có ca hoặc Trống ca để thêm / sửa</Tag> : <Tag style={{ borderRadius: 2, margin: 0 }}>Chế độ xem lịch (Chỉ đọc)</Tag>}
           </Space>
           <Space size={6} wrap>
             <Button size="small" icon={<LeftOutlined />} onClick={() => onWeekStartChange((w) => w.subtract(7, 'day'))}>Tuần trước</Button>
@@ -118,17 +118,18 @@ export function ScheduleWeekMatrix({
         <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1020 }}>
           <ScheduleMatrixTableHead leftWidth={225} days={days} todayStr={effectiveToday} todayColRef={todayColRef} />
           <tbody>
-            {groups.map((shift) => (
+            {groups.map((shift, idx) => (
               <Fragment key={shift.code}>
-                <tr style={{ background: '#F8FAFC' }}>
-                  <MatrixShiftGroupLeftCell label={shift.label} time={shift.time} color={shift.color} empCount={shift.employees.length} />
+                {idx > 0 && <MatrixShiftSeparatorRow />}
+                <tr style={{ background: shift.headerBg }}>
+                  <MatrixShiftGroupLeftCell label={shift.label} time={shift.time} color={shift.color} headerBg={shift.headerBg} empCount={shift.employees.length} />
                   {weekDates.map((dateStr) => {
                     const dayItems = shift.byDate.get(dateStr) ?? [];
                     const workCount = dayItems.filter((a) => a.dayType !== 'OFF' && a.status !== 'ON_LEAVE').length;
                     const isAssignable = canEdit && (dateStr > effectiveToday || (dateStr === effectiveToday && shift.startTime > nowHm));
                     const badges = !hideStaffingBadge ? computePerBranchStaffingBadges({ cellItems: dayItems, rules, branchCodeById, selectedBranchId, shiftCode: shift.code, suppressShortage: isPartialFilter }) : [];
                     return (
-                      <td key={`${shift.code}-hdr-${dateStr}`} style={{ padding: '6px 8px', border: `1px solid ${BRAND.border}`, background: dateStr === effectiveToday ? '#EFF6FF' : '#F8FAFC', textAlign: 'center', verticalAlign: 'middle' }}>
+                      <td key={`${shift.code}-hdr-${dateStr}`} style={{ padding: '6px 8px', border: `1px solid ${BRAND.border}`, borderTop: `2px solid ${shift.color}`, background: dateStr === effectiveToday ? '#EFF6FF' : shift.headerBg, textAlign: 'center', verticalAlign: 'middle' }}>
                         <Space direction="vertical" size={4} style={{ width: '100%' }}>
                           {badges.map((b) => <Tooltip key={b.key} title={b.tooltip}><Tag color={b.color} style={{ margin: 0, borderRadius: 2, fontSize: 10, fontWeight: 600 }}>{b.label}</Tag></Tooltip>)}
                           {badges.length === 0 && workCount > 0 && <Tag color="blue" style={{ margin: 0, borderRadius: 2, fontSize: 10 }}>{workCount} người</Tag>}
@@ -140,20 +141,20 @@ export function ScheduleWeekMatrix({
                 </tr>
                 {shift.employees.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ padding: '8px 16px', border: `1px solid ${BRAND.border}`, fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
+                    <td colSpan={8} style={{ padding: '8px 16px', border: `1px solid ${BRAND.border}`, borderLeft: `4px solid ${shift.accentBorder}`, background: shift.rowTint, fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
                       Chưa có nhân sự được phân ca cho {shift.label.toLowerCase()} trong tuần này
                     </td>
                   </tr>
                 ) : (
                   shift.employees.map((emp) => (
                     <tr key={`${shift.code}-${emp.employeeId}`}>
-                      <MatrixEmployeeLeftCell emp={emp} accentColor={shift.color} showBranchCode={selectedBranchId === 'ALL'} />
+                      <MatrixEmployeeLeftCell emp={emp} accentColor={shift.accentBorder} rowTint={shift.rowTint} showBranchCode={selectedBranchId === 'ALL'} />
                       {weekDates.map((dateStr) => {
                         const cellItems = emp.byDate.get(dateStr) ?? [];
                         const offReq = cellItems.length === 0 ? lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr) : undefined;
                         const canAssign = canEdit && (dateStr > effectiveToday || (dateStr === effectiveToday && shift.startTime > nowHm));
                         return (
-                          <td key={`${shift.code}-${emp.employeeId}-${dateStr}`} style={{ padding: 6, border: `1px solid ${dateStr === effectiveToday ? '#BFDBFE' : BRAND.border}`, background: dateStr === effectiveToday ? '#F8FAFC' : '#FFFFFF', verticalAlign: 'middle' }}>
+                          <td key={`${shift.code}-${emp.employeeId}-${dateStr}`} style={{ padding: 6, border: `1px solid ${dateStr === effectiveToday ? '#BFDBFE' : BRAND.border}`, background: dateStr === effectiveToday ? '#EFF6FF' : shift.rowTint, verticalAlign: 'middle' }}>
                             <ScheduleEmployeeDayCell
                               cellItems={cellItems} offReq={offReq}
                               otherShiftLabels={otherShiftLabelsForDay(otherShiftByEmpDate, emp.employeeId, dateStr, shift.code)}
@@ -170,8 +171,9 @@ export function ScheduleWeekMatrix({
             ))}
             {unmatchedOffEmployees.length > 0 && (
               <Fragment key="unmatched-off-group">
+                <MatrixShiftSeparatorRow />
                 <tr style={{ background: '#FFFBEB' }}>
-                  <td colSpan={8} style={{ padding: '7px 12px', border: `1px solid ${BRAND.border}`, borderLeft: '3px solid #D97706', fontWeight: 700, fontSize: 12.5, color: '#B45309' }}>
+                  <td colSpan={8} style={{ padding: '7px 12px', border: `1px solid ${BRAND.border}`, borderTop: '2px solid #D97706', borderLeft: '4px solid #D97706', fontWeight: 700, fontSize: 12.5, color: '#B45309' }}>
                     Nhân sự đăng ký nghỉ OFF trong tuần (chưa phân ca)
                   </td>
                 </tr>
@@ -181,7 +183,7 @@ export function ScheduleWeekMatrix({
                     {weekDates.map((dateStr) => {
                       const offReq = lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr);
                       return (
-                        <td key={`off-only-${emp.employeeCode}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: '#FFFFFF', verticalAlign: 'middle' }}>
+                        <td key={`off-only-${emp.employeeCode}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: '#FFFDF5', verticalAlign: 'middle' }}>
                           <ScheduleEmployeeDayCell cellItems={[]} offReq={offReq} otherShiftLabels={[]} employeeId={emp.employeeId} employeeName={emp.employeeName} dateStr={dateStr} shiftCode="CA_SANG" canAssign={false} onEditItem={onEditItem} onAddAtCell={onAddAtCell} />
                         </td>
                       );

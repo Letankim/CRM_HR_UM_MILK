@@ -1,4 +1,13 @@
-export const SHIFT_COLORS = ['#2563EB', '#0D9488', '#7C3AED', '#EA580C', '#D97706', '#0284C7'];
+export const SHIFT_THEMES = [
+  { color: '#2563EB', headerBg: '#EFF6FF', rowTint: '#F8FAFF', accentBorder: '#93C5FD' },
+  { color: '#0D9488', headerBg: '#F0FDFA', rowTint: '#F7FCFB', accentBorder: '#5EEAD4' },
+  { color: '#7C3AED', headerBg: '#F5F3FF', rowTint: '#FAF8FF', accentBorder: '#C4B5FD' },
+  { color: '#EA580C', headerBg: '#FFF7ED', rowTint: '#FFFAF5', accentBorder: '#FDBA74' },
+  { color: '#D97706', headerBg: '#FFFBEB', rowTint: '#FFFCF2', accentBorder: '#FDE047' },
+  { color: '#0284C7', headerBg: '#F0F9FF', rowTint: '#F7FBFF', accentBorder: '#7DD3FC' },
+] as const;
+
+export const SHIFT_COLORS = SHIFT_THEMES.map((t) => t.color);
 export const WEEKDAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
 
 export interface MatrixOffRequest {
@@ -51,6 +60,9 @@ export interface MatrixShiftGroup<T> {
   startTime: string;
   time: string;
   color: string;
+  headerBg: string;
+  rowTint: string;
+  accentBorder: string;
   employees: MatrixEmployeeRow<T>[];
   byDate: Map<string, T[]>;
 }
@@ -77,30 +89,17 @@ export function buildShiftEmployeeGroups<T>(params: {
   const weekDateSet = new Set(weekDates);
   const weekItems = items.map((item) => ({ item, meta: extract(item) })).filter(({ meta }) => weekDateSet.has(meta.workDate));
 
+  const makeGroup = (idx: number, code: string, label: string, startTime: string, time: string): MatrixShiftGroup<T> => ({
+    code, label, startTime, time, ...SHIFT_THEMES[idx % SHIFT_THEMES.length]!, employees: [], byDate: new Map<string, T[]>(),
+  });
   const groups: MatrixShiftGroup<T>[] = dynamicShifts
     .filter((s) => s.code !== 'CA_HANH_CHINH' || weekItems.some(({ meta }) => meta.shiftCode === 'CA_HANH_CHINH'))
-    .map((s, idx) => ({
-      code: s.code,
-      label: cleanName(s.name),
-      startTime: s.startTime || '07:00',
-      time: `${s.startTime} – ${s.endTime}`,
-      color: SHIFT_COLORS[idx % SHIFT_COLORS.length]!,
-      employees: [],
-      byDate: new Map<string, T[]>(),
-    }));
+    .map((s, idx) => makeGroup(idx, s.code, cleanName(s.name), s.startTime || '07:00', `${s.startTime} – ${s.endTime}`));
 
   const groupMap = new Map(groups.map((g) => [g.code, g]));
   for (const { meta } of weekItems) {
     if (!groupMap.has(meta.shiftCode)) {
-      const added: MatrixShiftGroup<T> = {
-        code: meta.shiftCode,
-        label: cleanName(meta.shiftLabel || meta.shiftCode),
-        startTime: meta.startAt || '07:00',
-        time: `${meta.startAt || '07:00'} – ${meta.endAt || '12:00'}`,
-        color: SHIFT_COLORS[groups.length % SHIFT_COLORS.length]!,
-        employees: [],
-        byDate: new Map<string, T[]>(),
-      };
+      const added = makeGroup(groups.length, meta.shiftCode, cleanName(meta.shiftLabel || meta.shiftCode), meta.startAt || '07:00', `${meta.startAt || '07:00'} – ${meta.endAt || '12:00'}`);
       groups.push(added);
       groupMap.set(added.code, added);
     }

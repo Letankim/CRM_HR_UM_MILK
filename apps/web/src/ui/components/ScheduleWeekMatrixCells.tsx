@@ -12,15 +12,15 @@ const LEGEND_ITEMS = {
     { key: 'done', label: 'Hoàn thành', bg: '#F0FDF4', border: '#86EFAC', color: '#15803D' },
     { key: 'draft', label: 'Chờ duyệt', bg: '#FFFBEB', border: '#FCD34D', color: '#B45309' },
     { key: 'abs', label: 'Vắng mặt', bg: '#FEF2F2', border: '#FECACA', color: '#B91C1C' },
-    { key: 'leave', label: 'Nghỉ OFF (Có đơn)', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
-    { key: 'off', label: 'OFF (Trống ca)', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
+    { key: 'leave', label: 'Nghỉ OFF', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
+    { key: 'off', label: 'Trống ca', bg: '#FFFFFF', border: '#CBD5E1', color: '#64748B' },
   ],
   planner: [
     { key: 'exist', label: 'Có ca (Đã có)', bg: '#F0FDF4', border: '#86EFAC', color: '#15803D' },
     { key: 'plan', label: 'Có ca (Dự kiến)', bg: '#EFF6FF', border: '#93C5FD', color: '#1D4ED8' },
     { key: 'cover', label: 'Có ca (Bù OFF)', bg: '#ECFEFF', border: '#67E8F9', color: '#0E7490' },
-    { key: 'leave', label: 'Nghỉ OFF (Có đơn)', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
-    { key: 'off', label: 'OFF (Trống ca)', bg: '#F8FAFC', border: '#CBD5E1', color: '#64748B' },
+    { key: 'leave', label: 'Nghỉ OFF', bg: '#FFF7ED', border: '#FB923C', color: '#C2410C' },
+    { key: 'off', label: 'Trống ca', bg: '#FFFFFF', border: '#CBD5E1', color: '#64748B' },
   ],
 } as const;
 
@@ -122,18 +122,18 @@ export function ScheduleEmployeeDayCell({
   const tip = otherShiftLabels.length > 0
     ? `${employeeName}: Không xếp khung ca này (đang làm ${otherShiftLabels.join(', ')})`
     : canAssign
-      ? `${employeeName}: OFF — Bấm để phân ca ngày ${dateStr}`
-      : `${employeeName}: OFF`;
+      ? `${employeeName}: Trống ca — Bấm để phân ca ngày ${dateStr}`
+      : `${employeeName}: Trống ca`;
   return (
     <Tooltip title={tip}>
       <div
         onClick={canAssign ? () => onAddAtCell(dateStr, shiftCode, employeeId) : undefined}
         style={{
-          padding: '5px 6px', borderRadius: 4, background: '#F8FAFC', border: '1px dashed #CBD5E1',
+          padding: '5px 6px', borderRadius: 4, background: '#FFFFFF', border: '1px dashed #CBD5E1',
           color: '#64748B', fontSize: 12, fontWeight: 600, textAlign: 'center', cursor: canAssign ? 'pointer' : 'default',
         }}
       >
-        OFF
+        Trống ca
       </div>
     </Tooltip>
   );

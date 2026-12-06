@@ -13,7 +13,7 @@ import {
 import { BRAND } from '../theme';
 import { PlannerEmployeeDayCell } from './PlannerMatrixCells';
 import type { ScheduleAssignmentItem } from './ScheduleFormModal';
-import { MatrixEmployeeLeftCell, MatrixShiftGroupLeftCell, ScheduleMatrixTableHead } from './ScheduleMatrixParts';
+import { MatrixEmployeeLeftCell, MatrixShiftGroupLeftCell, MatrixShiftSeparatorRow, ScheduleMatrixTableHead } from './ScheduleMatrixParts';
 import { ScheduleMatrixLegend } from './ScheduleWeekMatrixCells';
 import {
   buildShiftEmployeeGroups,
@@ -122,16 +122,17 @@ export function PlannerMatrixGrid({
         <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1020 }}>
           <ScheduleMatrixTableHead leftWidth={235} days={days} todayStr={todayStr} validDateRange={validDateRange} />
           <tbody>
-            {groups.map((shift) => (
+            {groups.map((shift, idx) => (
               <Fragment key={shift.code}>
-                <tr style={{ background: '#F8FAFC' }}>
-                  <MatrixShiftGroupLeftCell label={shift.label} time={shift.time} color={shift.color} empCount={shift.employees.length} />
+                {idx > 0 && <MatrixShiftSeparatorRow />}
+                <tr style={{ background: shift.headerBg }}>
+                  <MatrixShiftGroupLeftCell label={shift.label} time={shift.time} color={shift.color} headerBg={shift.headerBg} empCount={shift.employees.length} />
                   {weekDates.map((dateStr) => {
                     const outRange = Boolean(validDateRange && (dateStr < validDateRange.start || dateStr > validDateRange.end));
                     const dayItems = shift.byDate.get(dateStr) ?? [];
                     const badges = outRange ? [] : buildCellBadges(dayItems, shift.code);
                     return (
-                      <td key={`${shift.code}-hdr-${dateStr}`} style={{ padding: '6px 8px', border: `1px solid ${BRAND.border}`, background: outRange ? '#F1F5F9' : '#F8FAFC', textAlign: 'center', opacity: outRange ? 0.5 : 1 }}>
+                      <td key={`${shift.code}-hdr-${dateStr}`} style={{ padding: '6px 8px', border: `1px solid ${BRAND.border}`, borderTop: `2px solid ${shift.color}`, background: outRange ? '#F1F5F9' : shift.headerBg, textAlign: 'center', opacity: outRange ? 0.5 : 1 }}>
                         <Space direction="vertical" size={4} style={{ width: '100%' }}>
                           {badges.map((b) => <Tooltip key={b.key} title={b.tooltip}><Tag color={b.color} style={{ margin: 0, borderRadius: 2, fontSize: 10, fontWeight: 600 }}>{b.label}</Tag></Tooltip>)}
                           {badges.length === 0 && !outRange && dayItems.length > 0 && <Tag color="blue" style={{ margin: 0, borderRadius: 2, fontSize: 10 }}>{dayItems.length} người</Tag>}
@@ -142,20 +143,20 @@ export function PlannerMatrixGrid({
                 </tr>
                 {shift.employees.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ padding: '8px 16px', border: `1px solid ${BRAND.border}`, fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
+                    <td colSpan={8} style={{ padding: '8px 16px', border: `1px solid ${BRAND.border}`, borderLeft: `4px solid ${shift.accentBorder}`, background: shift.rowTint, fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
                       Chưa có nhân sự cho {shift.label.toLowerCase()} trong tuần này
                     </td>
                   </tr>
                 ) : (
                   shift.employees.map((emp) => (
                     <tr key={`${shift.code}-${emp.employeeId}`}>
-                      <MatrixEmployeeLeftCell emp={emp} accentColor={shift.color} showBranchCode={selectedBranchId === 'ALL'} />
+                      <MatrixEmployeeLeftCell emp={emp} accentColor={shift.accentBorder} rowTint={shift.rowTint} showBranchCode={selectedBranchId === 'ALL'} />
                       {weekDates.map((dateStr) => {
                         const outRange = Boolean(validDateRange && (dateStr < validDateRange.start || dateStr > validDateRange.end));
                         const cellItems = emp.byDate.get(dateStr) ?? [];
                         const offReq = !outRange && cellItems.length === 0 ? lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr) : undefined;
                         return (
-                          <td key={`${shift.code}-${emp.employeeId}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: outRange ? '#F8FAFC' : '#FFFFFF', opacity: outRange ? 0.5 : 1, verticalAlign: 'middle' }}>
+                          <td key={`${shift.code}-${emp.employeeId}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: outRange ? '#F1F5F9' : shift.rowTint, opacity: outRange ? 0.5 : 1, verticalAlign: 'middle' }}>
                             <PlannerEmployeeDayCell outRange={outRange} cellItems={cellItems} offReq={offReq} otherShiftLabels={otherShiftLabelsForDay(otherShiftByEmpDate, emp.employeeId, dateStr, shift.code)} employeeName={emp.employeeName} isLocked={isLocked} />
                           </td>
                         );
@@ -167,8 +168,9 @@ export function PlannerMatrixGrid({
             ))}
             {unmatchedOffEmployees.length > 0 && (
               <Fragment key="planner-unmatched-off">
+                <MatrixShiftSeparatorRow />
                 <tr style={{ background: '#FFFBEB' }}>
-                  <td colSpan={8} style={{ padding: '7px 12px', border: `1px solid ${BRAND.border}`, borderLeft: '3px solid #D97706', fontWeight: 700, fontSize: 12.5, color: '#B45309' }}>
+                  <td colSpan={8} style={{ padding: '7px 12px', border: `1px solid ${BRAND.border}`, borderTop: '2px solid #D97706', borderLeft: '4px solid #D97706', fontWeight: 700, fontSize: 12.5, color: '#B45309' }}>
                     Nhân sự đăng ký nghỉ OFF (chưa xếp ca trong tuần)
                   </td>
                 </tr>
@@ -179,7 +181,7 @@ export function PlannerMatrixGrid({
                       const outRange = Boolean(validDateRange && (dateStr < validDateRange.start || dateStr > validDateRange.end));
                       const offReq = !outRange ? lookupOffRequest(offByEmpDate, emp.employeeId, emp.employeeCode, dateStr) : undefined;
                       return (
-                        <td key={`p-off-${emp.employeeCode}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: outRange ? '#F8FAFC' : '#FFFFFF', opacity: outRange ? 0.5 : 1, verticalAlign: 'middle' }}>
+                        <td key={`p-off-${emp.employeeCode}-${dateStr}`} style={{ padding: 6, border: `1px solid ${BRAND.border}`, background: outRange ? '#F1F5F9' : '#FFFDF5', opacity: outRange ? 0.5 : 1, verticalAlign: 'middle' }}>
                           <PlannerEmployeeDayCell outRange={outRange} cellItems={[]} offReq={offReq} otherShiftLabels={[]} employeeName={emp.employeeName} isLocked={isLocked} />
                         </td>
                       );
