@@ -18,9 +18,9 @@ type RtPayload = {
   code?: string; title?: string; body?: string; summary?: string; message?: string; link?: string; severity?: string;
 };
 
-const ATT_KEYS: QueryKey[] = [['notifications'], ['my-attendance'], ['my-earnings'], ['attendance-sessions'], ['attendance-sessions-count'], ['attendance-adjustments'], ['dashboard-attendance-adjustments'], ['schedules'], ['dashboard-schedules'], ['dashboard-shifts-full'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile']];
-const SCHED_KEYS: QueryKey[] = [['notifications'], ['schedules'], ['branches'], ['shift-templates'], ['my-attendance'], ['my-earnings'], ['leave-requests'], ['shift-swaps'], ['shift-registrations'], ['employees'], ['attendance-adjustments'], ['attendance-sessions'], ['attendance-sessions-count'], ['nv-swaps'], ['dashboard-schedules'], ['dashboard-leaves'], ['dashboard-swaps'], ['dashboard-attendance-adjustments'], ['schedule-planner-week'], ['schedule-planner-probation'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile']];
-const PAYROLL_KEYS: QueryKey[] = [['salary-profiles'], ['salary-history'], ['employees'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile'], ['payroll-items'], ['notifications'], ['tickets'], ['me', 'payslips'], ['my-earnings']];
+const ATT_KEYS: QueryKey[] = [['notifications'], ['my-attendance'], ['my-earnings'], ['attendance-sessions'], ['attendance-sessions-count'], ['attendance-adjustments'], ['dashboard-attendance-adjustments'], ['schedules'], ['dashboard-schedules'], ['dashboard-shifts-full'], ['dashboard-employees'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile']];
+const SCHED_KEYS: QueryKey[] = [['notifications'], ['schedules'], ['branches'], ['shift-templates'], ['my-attendance'], ['my-earnings'], ['leave-requests'], ['leave-requests-matrix'], ['shift-swaps'], ['shift-registrations'], ['employees'], ['dashboard-employees'], ['attendance-adjustments'], ['attendance-sessions'], ['attendance-sessions-count'], ['nv-swaps'], ['dashboard-schedules'], ['dashboard-leaves'], ['dashboard-swaps'], ['dashboard-attendance-adjustments'], ['schedule-planner-week'], ['schedule-planner-probation'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile']];
+const PAYROLL_KEYS: QueryKey[] = [['salary-profiles'], ['salary-history'], ['employees'], ['dashboard-employees'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile'], ['payroll-items'], ['notifications'], ['tickets'], ['me', 'payslips'], ['my-earnings']];
 
 /** Đánh dấu tab hiện tại vừa chủ động chuyển kỳ dữ liệu để tránh hiện trùng 2 thông báo trên cùng 1 tab. */
 export function markLocalPartitionSwitch(monthKey: string): void {
@@ -157,7 +157,8 @@ export function useRealtime(app: AppKind, enabled: boolean, socketToken?: string
       'auth:forceLogout': (p?: { reason?: string }) => {
         message.warning(p?.reason ?? 'Phiên đăng nhập đã bị thu hồi');
         markSessionActive(false);
-        void fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+        const apiBase = process.env.NEXT_PUBLIC_API_BASE || '/api';
+        void fetch(`${apiBase}/auth/logout`, { method: 'POST', credentials: 'include', headers: { 'x-umbm-client': 'web' } }).catch(() => {});
         qc.clear();
         s.disconnect();
         socket = null;

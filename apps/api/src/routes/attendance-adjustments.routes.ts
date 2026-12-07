@@ -9,7 +9,7 @@ import { dayjs, nowIso } from '../lib/time.js';
 import { assertBranchAccess, auditContext, filterByBranch, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { queueAttendanceAdjustmentCreatedEmail, queueAttendanceAdjustmentDecidedEmails } from '../services/action-email-dispatcher.js';
-import { runBackgroundSideEffect } from '../services/background-write.js';
+import { runBackgroundSideEffect, tolerantWrite } from '../services/background-write.js';
 import { findShiftAcrossPartitions } from '../services/data-partition-employee.helper.js';
 import { collectPartitionRecordsSync } from '../services/notification-partition.helper.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
@@ -63,16 +63,25 @@ export async function sweepExpiredAttendanceAdjustments(ctx: AppContext, actorId
     const createdMs = Date.parse(adj.created_at);
     if (adj.status === 'PENDING' && !Number.isNaN(createdMs) && nowMs - createdMs >= expireMs) {
       const reason = 'Tự động từ chối do quá hạn phê duyệt 30 phút';
-      await ctx.db.attendanceAdjustments.update(adj.id, adj.version, { status: 'REJECTED', hr_decision: 'REJECTED', decided_by: actorId, decided_at: nowIso(), decision_reason: reason, applied_to_record: false }, actorId);
-      await refundCreditPointsIfUsed(ctx, adj, actorId);
+      const updated = await tolerantWrite(() => {
+        const cur = ctx.db.attendanceAdjustments.get(adj.id);
+        if (!cur || cur.status !== 'PENDING') return Promise.resolve(null);
+        return ctx.db.attendanceAdjustments.update(cur.id, cur.version, { status: 'REJECTED', hr_decision: 'REJECTED', decided_by: actorId, decided_at: nowIso(), decision_reason: reason, applied_to_record: false }, actorId);
+      });
+      if (!updated) continue;
+      await tolerantWrite(() => refundCreditPointsIfUsed(ctx, adj, actorId));
       autoRejectedIds.push(adj.id);
       const emp = ctx.db.employees.get(adj.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === adj.employee_id);
       if (emp?.user_id) ctx.realtime()?.toUser(emp.user_id, SocketEvents.NOTIFICATION, { kind: 'ADJUSTMENT_DECIDED', entityId: adj.id, branchId: adj.branch_id, title: `Phiếu bổ sung công (${adj.adjustment_code}) quá hạn 30 phút`, summary: reason, link: '/nv/cong' });
     } else if (adj.status === 'REJECTED') {
       const decidedMs = Date.parse(adj.decided_at || adj.updated_at || adj.created_at);
       if (!Number.isNaN(decidedMs) && nowMs - decidedMs >= retentionMs) {
-        await ctx.db.attendanceAdjustments.softDelete(adj.id, adj.version, actorId);
-        purgedRejectedIds.push(adj.id);
+        const deleted = await tolerantWrite(() => {
+          const cur = ctx.db.attendanceAdjustments.get(adj.id);
+          if (!cur || cur.status !== 'REJECTED') return Promise.resolve(null);
+          return ctx.db.attendanceAdjustments.softDelete(cur.id, cur.version, actorId);
+        });
+        if (deleted) purgedRejectedIds.push(adj.id);
       }
     }
   }

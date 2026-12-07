@@ -140,7 +140,7 @@ export function AttendanceCameraModal({ open, kind, shift, loading, onClose, onC
     ctx.fillText(`${dayjs().format('DD/MM/YYYY HH:mm:ss')} · GPS: ${gpsText}`, 18, 518);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
     setPhotoDataUrl(dataUrl);
-    void analyzePinkUniformFromDataUrl(dataUrl).then(setPinkResult);
+    void analyzePinkUniformFromDataUrl(dataUrl).then(setPinkResult).catch(() => {});
     stopStream();
   };
 

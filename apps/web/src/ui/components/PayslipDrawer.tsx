@@ -38,8 +38,8 @@ export function PayslipDrawer({ snapshot: propSnap, periodStatus, onClose }: { s
   });
 
   const invalidateAll = () => {
-    ['payslip-revisions', 'payroll-periods', 'payroll-periods-report', 'payroll-snapshots', 'payroll-reconcile', 'payroll-items', 'me'].forEach((k) =>
-      void qc.invalidateQueries({ queryKey: [k] }),
+    [['payslip-revisions'], ['payroll-periods'], ['payroll-periods-report'], ['payroll-snapshots'], ['payroll-reconcile'], ['payroll-items'], ['me', 'payslips']].forEach((queryKey) =>
+      void qc.invalidateQueries({ queryKey }),
     );
   };
 

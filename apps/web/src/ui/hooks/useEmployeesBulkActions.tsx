@@ -14,6 +14,7 @@ import { useWorkflowDecisionModal } from '@/ui/components/WorkflowDecisionModal'
 interface UseEmployeesBulkActionsOptions {
   canManage: boolean;
   canPromote: boolean;
+  canSeeSalary: boolean;
 }
 
 const PROMOTE_SUGGESTIONS = [
@@ -45,7 +46,7 @@ function OfficialFromDateField({ initialDate, onSelect }: { initialDate: string;
 /**
  * Thao tác hàng loạt trên danh sách hồ sơ nhân sự (Chuyển chính thức có popup ngày hiệu lực & đánh giá HR, Xóa mềm, Xuất Excel).
  */
-export function useEmployeesBulkActions({ canManage, canPromote }: UseEmployeesBulkActionsOptions) {
+export function useEmployeesBulkActions({ canManage, canPromote, canSeeSalary }: UseEmployeesBulkActionsOptions) {
   const qc = useQueryClient();
   const { message, modal } = App.useApp();
   const { promptDecision, decisionModalElement } = useWorkflowDecisionModal();
@@ -152,12 +153,12 @@ export function useEmployeesBulkActions({ canManage, canPromote }: UseEmployeesB
       label: 'Xuất Excel đã chọn',
       icon: <FileExcelOutlined style={{ color: '#15803D' }} />,
       onClick: (rows) => {
-        exportEmployeesExcel(rows);
+        exportEmployeesExcel(rows, canSeeSalary);
         message.success(`Đã xuất ${rows.length} hồ sơ nhân sự ra file Excel`);
       },
     });
     return items;
-  }, [bulkAction, canManage, canPromote, message, modal, promptDecision]);
+  }, [bulkAction.isPending, bulkAction.mutateAsync, bulkAction.variables?.action, canManage, canPromote, canSeeSalary, message, modal, promptDecision]);
 
   return { bulkActions, decisionModalElement };
 }

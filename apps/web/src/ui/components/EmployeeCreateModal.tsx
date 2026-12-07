@@ -63,6 +63,7 @@ export function EmployeeCreateModal({ open, editing, existingCodes = [], branche
     if (!open || (prev.open && prev.editingId === editing?.id)) return;
     setActiveTab('basic');
     if (editing) {
+      form.resetFields();
       const sp = editing.salaryProfile;
       form.setFieldsValue({
         avatar_base64: editing.avatarUrl ?? undefined, employee_code: editing.employeeCode, full_name: editing.fullName,

@@ -109,6 +109,7 @@ export function registerGracefulShutdown(params: {
     await app.close();
     await flushCoalescedPhotoPatches(ctx);
     await flushBackgroundSideEffects();
+    await ctx.db.flushAllWrites();
     await ctx.db.queue.drain();
     await pgGateway?.close();
     process.exit(0);

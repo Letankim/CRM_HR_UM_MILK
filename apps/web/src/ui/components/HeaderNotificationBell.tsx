@@ -36,7 +36,7 @@ export function HeaderNotificationBell({
   });
 
   const handleNavigateToNotif = useCallback((notifId: string, targetUrl?: string) => {
-    if (notifId) void api.post(`/notifications/${notifId}/read`, {}).then(() => qc.invalidateQueries({ queryKey: ['notifications'] }));
+    if (notifId) void api.post(`/notifications/${notifId}/read`, {}).then(() => qc.invalidateQueries({ queryKey: ['notifications'] })).catch(() => {});
     setOpen(false);
     router.push(targetUrl || buildNotificationCenterUrl(portal, notifId));
   }, [portal, qc, router]);

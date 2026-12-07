@@ -113,18 +113,21 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   CHINH_THUC: SELF_SERVICE,
 };
 
+const SELF_SERVICE_SET = new Set<Permission>(SELF_SERVICE);
+const EMPLOYEE_FORBIDDEN_PERMISSIONS: Permission[] = PERMISSIONS.filter((p) => !SELF_SERVICE_SET.has(p));
+
 /**
  * Các permission bị cấm tuyệt đối theo từng vai trò (ngăn chặn cấu hình sai lệch trong permissions_json).
  */
 export const FORBIDDEN_ROLE_PERMISSIONS: Partial<Record<Role, Permission[]>> = {
   ADMIN: ['candidate.manage', 'interview.manage', 'test.manage', 'payroll.manage', 'payroll.publish', 'schedule.propose', 'schedule.publish', 'attendance.confirm', 'adjustment.approve'],
   HR: ['payroll.manage', 'payroll.publish', 'payroll.pay', 'system.config', 'system.maintenance', 'system.backup', 'system.audit.read', 'account.activate'],
-  STORE: [' payroll.read' as Permission, 'payroll.manage', 'payroll.publish', 'payroll.pay', 'system.config', 'system.maintenance', 'system.backup', 'account.read', 'account.manage', 'account.activate'],
+  STORE: ['payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay', 'system.config', 'system.maintenance', 'system.backup', 'account.read', 'account.manage', 'account.activate'],
   FINANCE: ['candidate.manage', 'interview.manage', 'test.manage', 'employee.manage', 'employee.promote', 'schedule.propose', 'schedule.publish', 'leave.approve', 'swap.approve', 'attendance.confirm', 'adjustment.approve', 'system.config', 'account.manage', 'account.activate'],
   MKT: ['account.read', 'account.manage', 'account.activate', 'candidate.manage', 'interview.manage', 'employee.read', 'employee.manage', 'employee.promote', 'schedule.read', 'schedule.propose', 'schedule.publish', 'attendance.read', 'attendance.media.read', 'attendance.confirm', 'adjustment.approve', 'payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay', 'test.manage', 'test.read'],
+  THU_VIEC: EMPLOYEE_FORBIDDEN_PERMISSIONS,
+  CHINH_THUC: EMPLOYEE_FORBIDDEN_PERMISSIONS,
 };
-// Fix typo in STORE forbidden list:
-FORBIDDEN_ROLE_PERMISSIONS.STORE = ['payroll.read', 'payroll.manage', 'payroll.publish', 'payroll.pay', 'system.config', 'system.maintenance', 'system.backup', 'account.read', 'account.manage', 'account.activate'];
 
 export function isPermissionForbiddenForRole(role: Role, perm: Permission): boolean {
   return (FORBIDDEN_ROLE_PERMISSIONS[role] ?? []).includes(perm);

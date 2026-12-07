@@ -43,7 +43,7 @@ const fmtPhone = (p: string) => (p ? p.replace(/^\+?84/, '0') : 'Chưa cập nh�
 export const fmtEmployeeSalary = (r: EmployeeRowItem, amount = r.salaryEffectiveAmountVnd) =>
   r.salaryRateType ? `${Math.round(amount).toLocaleString('vi-VN')} đ/${r.salaryUnitLabel}` : r.salaryStatusLabel;
 
-export function exportEmployeesExcel(rows: EmployeeRowItem[], canSeeSalary = true) {
+export function exportEmployeesExcel(rows: EmployeeRowItem[], canSeeSalary = false) {
   exportToExcel({
     fileName: `Ho_So_Nhan_Su_UmBoMilk_${dayjs().format('YYYYMMDD_HHmm')}.xls`,
     sheetTitle: 'Danh sách Hồ sơ Nhân sự',

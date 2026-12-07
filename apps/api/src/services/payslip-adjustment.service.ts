@@ -17,30 +17,41 @@ async function executeApprovedPayslipRevisionSaga(ctx: AppContext, params: { per
     sagaKey: `payslip-revision-${activeSlip.id}-r${nextRevision}-${Date.now()}`,
     operation: 'PAYROLL_PAYSLIP_REVISION',
     actorId,
-    initialContext: { newSlip: null as Payslip | null },
+    initialContext: { newSlip: null as Payslip | null, createdRevId: '', snapBefore: null as PayrollSnapshot | null, periodBefore: null as PayPeriod | null },
     steps: [
       {
         name: 'RECORD_APPROVED_REVISION',
-        run: async () => {
+        run: async (s) => {
           if (existingRev) {
             await ctx.db.payslipRevisions.update(existingRev.id, existingRev.version, {
               before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: afterNet, status: 'APPROVED', approved_by: actorId, approved_at: nowIso(),
             }, actorId);
           } else {
-            await ctx.db.payslipRevisions.insert({
+            const created = await ctx.db.payslipRevisions.insert({
               payslip_id: activeSlip.id, revision: nextRevision, reason, delta_vnd: deltaVnd, created_reason_by: actorId,
               period_id: activeSlip.period_id, employee_id: activeSlip.employee_id, field_changed: fieldChanged,
               before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: afterNet, details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code }),
               status: 'APPROVED', approved_by: actorId, approved_at: nowIso(),
             }, actorId);
+            s.createdRevId = created.id;
+          }
+        },
+        compensate: async (s) => {
+          if (existingRev) {
+            const cur = ctx.db.payslipRevisions.get(existingRev.id);
+            if (cur) await ctx.db.payslipRevisions.update(cur.id, cur.version, { status: existingRev.status, approved_by: existingRev.approved_by, approved_at: existingRev.approved_at }, actorId);
+          } else if (s.createdRevId) {
+            const cur = ctx.db.payslipRevisions.get(s.createdRevId);
+            if (cur) await ctx.db.payslipRevisions.softDelete(cur.id, cur.version, actorId);
           }
         },
       },
       {
         name: 'SYNC_SNAPSHOT_AND_PERIOD_TOTALS',
-        run: async () => {
+        run: async (s) => {
           const ls = ctx.db.payrollSnapshots.get(snap.id);
           if (ls) {
+            s.snapBefore = { ...ls };
             await ctx.db.payrollSnapshots.update(ls.id, ls.version, {
               positive_adjustments_vnd: deltaVnd > 0 ? ls.positive_adjustments_vnd + deltaVnd : ls.positive_adjustments_vnd,
               approved_deductions_vnd: deltaVnd < 0 ? ls.approved_deductions_vnd + Math.abs(deltaVnd) : ls.approved_deductions_vnd,
@@ -49,6 +60,7 @@ async function executeApprovedPayslipRevisionSaga(ctx: AppContext, params: { per
           }
           const lp = ctx.db.payPeriods.get(period.id);
           if (lp) {
+            s.periodBefore = { ...lp };
             await ctx.db.payPeriods.update(lp.id, lp.version, {
               total_gross_vnd: lp.total_gross_vnd + Math.max(0, deltaVnd),
               total_deductions_vnd: lp.total_deductions_vnd + (deltaVnd < 0 ? Math.abs(deltaVnd) : 0),
@@ -56,8 +68,33 @@ async function executeApprovedPayslipRevisionSaga(ctx: AppContext, params: { per
             }, actorId);
           }
         },
+        compensate: async (s) => {
+          if (s.snapBefore) {
+            const cur = ctx.db.payrollSnapshots.get(s.snapBefore.id);
+            if (cur) await ctx.db.payrollSnapshots.update(cur.id, cur.version, {
+              positive_adjustments_vnd: s.snapBefore.positive_adjustments_vnd,
+              approved_deductions_vnd: s.snapBefore.approved_deductions_vnd,
+              gross_vnd: s.snapBefore.gross_vnd, net_vnd: s.snapBefore.net_vnd,
+            }, actorId);
+          }
+          if (s.periodBefore) {
+            const cur = ctx.db.payPeriods.get(s.periodBefore.id);
+            if (cur) await ctx.db.payPeriods.update(cur.id, cur.version, {
+              total_gross_vnd: s.periodBefore.total_gross_vnd,
+              total_deductions_vnd: s.periodBefore.total_deductions_vnd,
+              total_net_vnd: s.periodBefore.total_net_vnd,
+            }, actorId);
+          }
+        },
       },
-      { name: 'MARK_PREVIOUS_REVISED', run: async () => { await ctx.db.payslips.update(activeSlip.id, activeSlip.version, { status: 'REVISED' }, actorId); } },
+      {
+        name: 'MARK_PREVIOUS_REVISED',
+        run: async () => { await ctx.db.payslips.update(activeSlip.id, activeSlip.version, { status: 'REVISED' }, actorId); },
+        compensate: async () => {
+          const cur = ctx.db.payslips.get(activeSlip.id);
+          if (cur) await ctx.db.payslips.update(cur.id, cur.version, { status: activeSlip.status }, actorId);
+        },
+      },
       {
         name: 'INSERT_NEW_PAYSLIP_REVISION',
         run: async (s) => {
@@ -201,6 +238,10 @@ export async function decidePayslipRevision(ctx: AppContext, targetId: string, b
   const snap = ctx.db.payrollSnapshots.find((s) => s.period_id === rev.period_id && (s.employee_id === rev.employee_id || s.employee_code === rev.employee_id));
   const activeSlip = ctx.db.payslips.find((p) => p.period_id === rev.period_id && (p.employee_id === rev.employee_id || p.employee_code === rev.employee_id) && p.status !== 'REVISED') ?? ctx.db.payslips.get(rev.payslip_id);
   if (!period || !snap || !activeSlip) throw Errors.notFound('Không tìm thấy dữ liệu phiếu lương gốc cần điều chỉnh');
+  if (body.action === 'APPROVE') {
+    if (period.status === 'PAID' || activeSlip.status === 'PAID') throw Errors.conflict('Kỳ lương hoặc phiếu lương đã thanh toán, không thể phê duyệt điều chỉnh');
+    if (activeSlip.employee_confirmed_at || activeSlip.employee_signature_file_id) throw Errors.conflict(`Nhân sự ${snap.full_name} (${snap.employee_code}) đã ký tay xác nhận phiếu lương, không thể phê duyệt điều chỉnh`);
+  }
 
   if (body.action === 'REJECT') {
     const rejected = await ctx.db.payslipRevisions.update(rev.id, rev.version, { status: 'REJECTED', approved_by: actor.id, approved_at: nowIso(), details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code, reject_note: body.note || '' }) }, actor.id);

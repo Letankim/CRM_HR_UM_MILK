@@ -148,12 +148,14 @@ export function useDesktopNotifications(
     setPermission(getBrowserNotificationPermission());
     void ensureNotificationServiceWorker();
 
+    let onFirstInteraction: (() => void) | null = null;
     if (!autoPromptBound && typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'default') {
       autoPromptBound = true;
-      const onFirstInteraction = () => {
-        window.removeEventListener('click', onFirstInteraction);
+      onFirstInteraction = () => {
+        if (onFirstInteraction) window.removeEventListener('click', onFirstInteraction);
+        onFirstInteraction = null;
         if (getDesktopNotifEnabled() && window.Notification.permission === 'default') {
-          void requestDesktopNotificationPermission().then((p) => setPermission(p));
+          void requestDesktopNotificationPermission();
         }
       };
       window.addEventListener('click', onFirstInteraction, { once: true });
@@ -177,6 +179,10 @@ export function useDesktopNotifications(
       navigator.serviceWorker.addEventListener('message', onSwMessage);
     }
     return () => {
+      if (onFirstInteraction) {
+        window.removeEventListener('click', onFirstInteraction);
+        autoPromptBound = false;
+      }
       window.removeEventListener(DESKTOP_NOTIF_CHANGE_EVENT, onSyncState);
       window.removeEventListener('focus', onSyncState);
       if ('serviceWorker' in navigator) {

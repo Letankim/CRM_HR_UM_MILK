@@ -3,7 +3,7 @@
 import { Grid, Table, Typography } from 'antd';
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table';
 import type { Key } from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ListMeta } from '@umbm/shared';
 import { BRAND } from '../theme';
 import { BulkActionBar, type BulkActionItem, buildClickableRowProps, buildTableSelections, type TableSelectionPreset } from './BulkActionBar';
@@ -78,6 +78,9 @@ export function DataTableCard<TRecord extends { id: string }>({
   const perPage = meta?.pagination.per_page ?? localPerPage;
   const total = meta?.pagination.total ?? (localTotal > 0 && loading ? localTotal : dataSource.length);
 
+  const codeExtractorRef = useRef(codeExtractor);
+  codeExtractorRef.current = codeExtractor;
+
   const { fullColumns, totalScrollX } = useMemo(() => {
     const noColumn: ColumnsType<TRecord>[number] = {
       title: 'NO',
@@ -86,7 +89,7 @@ export function DataTableCard<TRecord extends { id: string }>({
       fixed: isDesktop ? 'left' : undefined,
       render: (_value, record, index) => {
         const seq = (page - 1) * perPage + index + 1;
-        const code = codeExtractor ? codeExtractor(record) : record.id.slice(0, 10).toUpperCase();
+        const code = codeExtractorRef.current ? codeExtractorRef.current(record) : record.id.slice(0, 10).toUpperCase();
         return (
           <div style={{ lineHeight: 1.35 }}>
             <Typography.Text strong style={{ fontSize: 13, color: BRAND.text }}>
@@ -121,7 +124,7 @@ export function DataTableCard<TRecord extends { id: string }>({
     const allCols = [noColumn, ...normalizedCols];
     const sumW = allCols.reduce((acc, c) => acc + Number(c.width || 220), 56);
     return { fullColumns: allCols, totalScrollX: Math.max(sumW, 760) };
-  }, [codeExtractor, columns, isDesktop, page, perPage]);
+  }, [columns, isDesktop, page, perPage]);
 
   const selections = useMemo(
     () => buildTableSelections(dataSource, (r) => r.id, setSelectedRowKeys, bulkActions, selectionPresets),

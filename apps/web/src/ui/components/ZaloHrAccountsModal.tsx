@@ -51,7 +51,11 @@ export function ZaloHrAccountsModal({ open, accounts, defaultTemplates, userOpti
     if (!open || activeTab !== 'accounts' || editing || qrSession.session_id === 'zqr_init') return;
     if (qrSession.status === 'DECLINED' || qrSession.status === 'EXPIRED' || (qrSession.status === 'CONFIRMED' && Boolean(qrSession.saved_account))) return;
     let active = true;
+    let inFlight = false;
+    let poll: ReturnType<typeof setInterval> | null = null;
     const checkQrStatus = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const st = await api.get<QrSessionDto>(`/admin/recruitment/zalo-qr-session/${qrSession.session_id}`);
         if (!active) return;
@@ -59,6 +63,9 @@ export function ZaloHrAccountsModal({ open, accounts, defaultTemplates, userOpti
         if (st.scanned_display_name) accForm.setFieldValue('zalo_name', st.scanned_display_name);
         if (st.zalo_name) accForm.setFieldValue('zalo_name', st.zalo_name);
         if (st.zalo_phone) accForm.setFieldValue('zalo_phone', st.zalo_phone);
+        if (st.status === 'DECLINED' || st.status === 'EXPIRED' || (st.status === 'CONFIRMED' && st.saved_account)) {
+          if (poll) { clearInterval(poll); poll = null; }
+        }
         if (st.status === 'CONFIRMED' && st.saved_account) {
           const saved = st.saved_account;
           accForm.setFieldsValue({ zalo_name: saved.zalo_name, zalo_phone: saved.zalo_phone, is_default: saved.is_default, status: saved.status });
@@ -67,11 +74,12 @@ export function ZaloHrAccountsModal({ open, accounts, defaultTemplates, userOpti
           message.success(`Đã liên kết Zalo "${saved.zalo_name}" thành công và hiển thị ngay trong danh sách`);
         }
       } catch { /* ignore */ }
+      finally { inFlight = false; }
     };
     void checkQrStatus();
-    const poll = setInterval(checkQrStatus, 5000);
-    return () => { active = false; clearInterval(poll); };
-  }, [open, activeTab, editing, qrSession.session_id, qrSession.status, qrSession.saved_account]);
+    poll = setInterval(checkQrStatus, 5000);
+    return () => { active = false; if (poll) clearInterval(poll); };
+  }, [open, activeTab, editing, qrSession.session_id]);
 
   const startEdit = (item: ZaloHrAccountItem) => {
     setEditing(item); setQrSession((p) => ({ ...p, status: 'CONFIRMED' })); setActiveTab('accounts');

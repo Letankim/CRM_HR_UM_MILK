@@ -36,7 +36,9 @@ export function registerAuthContext(app: FastifyInstance, tokens: TokenService, 
       if (!isDevVerify && request.headers['x-umbm-client'] !== 'web') throw Errors.forbidden('Thiếu header bảo mật x-umbm-client');
     }
 
-    const token = request.cookies[ACCESS_COOKIE];
+    const authHeader = request.headers.authorization;
+    const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = request.cookies[ACCESS_COOKIE] || bearerToken;
     if (!token) {
       requestScopeStorage.enterWith({ isEmployeeScope: false });
       return;

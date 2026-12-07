@@ -94,7 +94,9 @@ export function exportToExcel<TRow>({
         .map(
           (cell, i) =>
             `<td style="background-color:#EFF6FF;color:#0F172A;font-weight:700;padding:8px 10px;border:1px solid #93C5FD;text-align:${columns[i]?.isCurrency ? 'right' : 'left'};">${
-              typeof cell === 'number' ? `${cell.toLocaleString('vi-VN')} đ` : escapeHtml(neutralizeExcelFormula(cell))
+              typeof cell === 'number'
+                ? (columns[i]?.isCurrency ? `${cell.toLocaleString('vi-VN')} đ` : cell.toLocaleString('vi-VN'))
+                : escapeHtml(neutralizeExcelFormula(cell))
             }</td>`,
         )
         .join('')}</tr>`

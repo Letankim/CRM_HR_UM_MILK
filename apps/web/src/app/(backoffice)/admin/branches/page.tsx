@@ -70,8 +70,9 @@ function BranchesView() {
     mutationFn: async (items: BranchRowItem[]) => {
       for (const r of items) await api.delete(`/admin/branches/${r.id}`, { version: r.version });
     },
-    onSuccess: () => { message.success('Đã xóa chi nhánh thành công'); qc.invalidateQueries({ queryKey: ['branches'] }); },
+    onSuccess: () => { message.success('Đã xóa chi nhánh thành công'); },
     onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Xóa chi nhánh thất bại'),
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['branches'] }); },
   });
 
   const columns = buildBranchColumns({

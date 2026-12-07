@@ -129,6 +129,7 @@ export function ScheduleFormModal({
   useEffect(() => {
     if (!open) return;
     if (editing) {
+      form.resetFields();
       form.setFieldsValue({ employee_id: editing.employeeId, work_date: editing.workDate, shift_code: editing.shiftCode, status: editing.status, day_type: editing.dayType, scheduled_hours: editing.scheduledHours, note: editing.note });
     } else {
       form.resetFields();

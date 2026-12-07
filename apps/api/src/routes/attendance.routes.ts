@@ -20,6 +20,12 @@ import { findShiftAcrossPartitions } from '../services/data-partition-employee.h
 import { getPartitionStore, insertPartitionAwareRecord, resolveTargetMonthForRecord, updatePartitionAwareRecord } from '../services/partition-write-router.js';
 export { calculateHaversineMeters } from './attendance-helpers.js';
 const inFlightChecksByCtx = new WeakMap<AppContext, Set<string>>();
+const migratedBase64Ctxs = new WeakSet<AppContext>();
+function triggerLegacyBase64MigrationOnce(ctx: AppContext): void {
+  if (migratedBase64Ctxs.has(ctx)) return;
+  migratedBase64Ctxs.add(ctx);
+  void migrateLegacyBase64Photos(ctx);
+}
 
 const zCheckInOutBody = z.object({
   assignment_id: z.string({ required_error: 'Vui lòng chọn ca làm việc đã phát hành' }).trim().min(1), type: z.enum(['CHECK_IN', 'CHECK_OUT']).optional(), kind: z.enum(['CHECK_IN', 'CHECK_OUT']).optional(),
@@ -42,7 +48,7 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
     return reply.header('Content-Type', mime).header('Cache-Control', 'private, max-age=3600').header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox').send(buf);
   });
   app.get('/api/admin/attendance', { preHandler: requirePermission('attendance.read') }, async (request) => {
-    void migrateLegacyBase64Photos(ctx); await runBackgroundSideEffect(() => healBranchConsistency(ctx));
+    triggerLegacyBase64MigrationOnce(ctx); await runBackgroundSideEffect(() => healBranchConsistency(ctx));
     const rawEvents = [...filterByBranch(request, ctx.db.attendanceEvents.all(), (e) => resolveEmployeeBranchId(ctx, e.employee_id, e.branch_id))].reverse().slice(0, 200);
     const events = rawEvents.map((e) => mapAttendanceEvent(e, ctx));
     const adjustments = [...filterByBranch(request, ctx.db.attendanceAdjustments.all(), (a) => resolveEmployeeBranchId(ctx, a.employee_id, a.branch_id))].reverse().map((a) => {
@@ -56,7 +62,7 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
     const query = zListQueryBase.extend({ branch_id: z.string().trim().optional(), shift_code: z.string().trim().optional(), status: z.string().trim().optional(), from_date: z.string().trim().optional(), to_date: z.string().trim().optional(), refresh: z.string().trim().optional() }).parse(request.query ?? {});
     if (query.refresh === '1') { await ctx.db.attendanceEvents.refreshIfIdle(); await healBranchConsistency(ctx); }
     else { await runBackgroundSideEffect(() => healBranchConsistency(ctx)); }
-    void migrateLegacyBase64Photos(ctx);
+    triggerLegacyBase64MigrationOnce(ctx);
     const scoped = filterByBranch(request, ctx.db.attendanceEvents.all(), (e) => resolveEmployeeBranchId(ctx, e.employee_id, e.branch_id));
     return sendPaginated(request, 'Lấy danh sách điểm danh Vào/Ra ca theo phiên làm việc thành công', buildPaginatedAttendanceSessions(ctx, scoped, query));
   });
@@ -76,11 +82,9 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
     const checkType = body.type ?? body.kind ?? 'CHECK_IN';
     let inFlightSet = inFlightChecksByCtx.get(ctx);
     if (!inFlightSet) { inFlightSet = new Set(); inFlightChecksByCtx.set(ctx, inFlightSet); }
-    const lockKey = body.enforce_shift_state ? `${body.assignment_id}:${checkType}` : (body.idempotency_key ? `idem:${body.idempotency_key}` : '');
-    if (lockKey) {
-      if (inFlightSet.has(lockKey)) throw Errors.conflict('Hệ thống đang xử lý lượt điểm danh của ca này, vui lòng không bấm lặp lại');
-      inFlightSet.add(lockKey);
-    }
+    const lockKey = `${body.assignment_id}:${checkType}`;
+    if (inFlightSet.has(lockKey)) throw Errors.conflict('Hệ thống đang xử lý lượt điểm danh của ca này, vui lòng không bấm lặp lại');
+    inFlightSet.add(lockKey);
     try {
     const assign = ctx.db.shiftAssignments.get(body.assignment_id) ?? (await findShiftAcrossPartitions(ctx, body.assignment_id, getVnNowDateAndHm().todayStr));
     if (!assign) throw Errors.fieldValidation('assignment_id', 'INVALID_VALUE', 'Không tìm thấy ca phân công', body.assignment_id);

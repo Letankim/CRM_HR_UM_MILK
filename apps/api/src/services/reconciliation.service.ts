@@ -69,7 +69,11 @@ export class ReconciliationService {
       const compensationErrors: string[] = [];
 
       for (const completed of [...completedSteps].reverse()) {
-        if (!completed.step.compensate) continue;
+        if (!completed.step.compensate) {
+          finalStatus = 'NEEDS_RECONCILIATION';
+          compensationErrors.push(`${completed.step.name}: chưa có bước hoàn tác tự động`);
+          continue;
+        }
         try {
           await completed.step.compensate(ctx);
         } catch (compErr) {
@@ -83,32 +87,36 @@ export class ReconciliationService {
           ? `${errorMsg} | Lỗi hoàn tác: ${compensationErrors.join('; ')}`
           : errorMsg;
 
-      const journalRow = await this.db.operationJournal.insert(
-        {
-          saga_key: options.sagaKey,
-          operation: options.operation,
-          actor_id: options.actorId,
-          status: finalStatus,
-          steps_json: JSON.stringify(completedSteps.map((s) => ({ name: s.step.name, at: s.completedAt }))),
-          error: combinedError.slice(0, 1500),
-          completed_at: nowIso(),
-        },
-        options.actorId,
-      );
-
-      if (finalStatus === 'NEEDS_RECONCILIATION') {
-        await this.db.deadLetters.insert(
+      try {
+        const journalRow = await this.db.operationJournal.insert(
           {
-            spreadsheet: 'SYSTEM',
-            tab: 'OPERATION_JOURNAL',
+            saga_key: options.sagaKey,
             operation: options.operation,
-            payload_json: JSON.stringify({ sagaKey: options.sagaKey, journalId: journalRow.id }),
+            actor_id: options.actorId,
+            status: finalStatus,
+            steps_json: JSON.stringify(completedSteps.map((s) => ({ name: s.step.name, at: s.completedAt }))),
             error: combinedError.slice(0, 1500),
-            attempts: 1,
-            resolved_at: '',
+            completed_at: nowIso(),
           },
           options.actorId,
         );
+
+        if (finalStatus === 'NEEDS_RECONCILIATION') {
+          await this.db.deadLetters.insert(
+            {
+              spreadsheet: 'SYSTEM',
+              tab: 'OPERATION_JOURNAL',
+              operation: options.operation,
+              payload_json: JSON.stringify({ sagaKey: options.sagaKey, journalId: journalRow.id }),
+              error: combinedError.slice(0, 1500),
+              attempts: 1,
+              resolved_at: '',
+            },
+            options.actorId,
+          );
+        }
+      } catch {
+        // Không để lỗi ghi nhật ký/dead-letter che khuất lỗi nghiệp vụ gốc (stepError).
       }
 
       throw stepError;

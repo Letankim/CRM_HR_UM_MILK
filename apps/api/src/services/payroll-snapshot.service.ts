@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PAYROLL_ITEM_TYPE_LABELS, SYSTEM_CONFIG, type PayPeriod } from '@umbm/shared';
+import { PAYROLL_ITEM_TYPE_LABELS, SYSTEM_CONFIG, type PayPeriod, type PayrollSnapshot } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { nowIso } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
@@ -9,7 +9,7 @@ import { readPartitionRegistry } from './data-partition-helpers.js';
 import { getOperationSettings } from './operations-settings.service.js';
 import { preloadEmployeePartitionStores } from './partition-write-router.js';
 import { computeEmployeePayroll } from './payroll-calculator.js';
-import { collectWorkEntries } from './payroll-work-collector.js';
+import { buildPeriodWorkIndex, collectWorkEntries } from './payroll-work-collector.js';
 import { ensureLegacySalaryProfiles, profilesOf } from './salary-profile.service.js';
 import { sweepExpiredShiftsAndMarkAbsent } from './shift-absent-scanner.js';
 
@@ -100,13 +100,27 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
 
   const opSettings = getOperationSettings(ctx.db);
   const periodItems = ctx.db.payrollItems.filter((i) => i.period_id === period.id && i.approval_status === 'APPROVED');
+  const shiftEmpSet = new Set(shiftsInPeriod.map((a) => a.employee_id));
   const emps = ctx.db.employees.filter((e) => {
-    const hasShift = shiftsInPeriod.some((a) => a.employee_id === e.id || a.employee_id === e.employee_code);
+    const hasShift = shiftEmpSet.has(e.id) || (Boolean(e.employee_code) && shiftEmpSet.has(e.employee_code));
     if (e.note === 'Hồ sơ nhân sự liên kết tài khoản hệ thống' && findLinkedUserForEmployee(e, ctx)?.role === 'ADMIN' && profilesOf(ctx.db, e.id).length === 0 && !hasShift) {
       return false;
     }
     return e.status === 'ACTIVE' || hasShift;
   });
+
+  const workIndex = buildPeriodWorkIndex(ctx, period.from_date, period.to_date);
+  const existingSnapByKey = new Map<string, PayrollSnapshot>();
+  for (const s of existingSnaps) {
+    existingSnapByKey.set(s.employee_id, s);
+    if (s.employee_code) existingSnapByKey.set(s.employee_code, s);
+  }
+  const itemsByKey = new Map<string, typeof periodItems>();
+  for (const item of periodItems) {
+    const list = itemsByKey.get(item.employee_id) ?? [];
+    list.push(item);
+    itemsByKey.set(item.employee_id, list);
+  }
 
   const totals = { hours: 0, ot: 0, gross: 0, deduct: 0, net: 0, unreconciled: 0 };
   const keepEmpIds = new Set<string>();
@@ -115,9 +129,12 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
 
   for (const emp of emps) {
     const branch = ctx.db.branches.get(emp.branch_id);
-    const workSummary = collectWorkEntries(ctx, emp, period.from_date, period.to_date);
+    const workSummary = collectWorkEntries(ctx, emp, period.from_date, period.to_date, workIndex);
     const { entries, absentCount, source } = workSummary;
-    const empItems = periodItems.filter((i) => i.employee_id === emp.id || i.employee_id === emp.employee_code);
+    const empItems = [
+      ...(itemsByKey.get(emp.id) ?? []),
+      ...(emp.employee_code && emp.employee_code !== emp.id ? (itemsByKey.get(emp.employee_code) ?? []) : []),
+    ];
     const r = computeEmployeePayroll({
       emp, profiles: profilesOf(ctx.db, emp.id), entries, items: empItems,
       absentCount, leaveOffCount: workSummary.leaveOffCount, lateFineVnd: workSummary.lateFineVnd,
@@ -145,7 +162,7 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
       items: empItems.map((i) => ({ id: i.id, type: i.item_type, label: PAYROLL_ITEM_TYPE_LABELS[i.item_type], title: i.title, direction: i.direction, amount: i.total_amount_vnd })),
     });
 
-    const existing = existingSnaps.find((s) => s.employee_id === emp.id || (emp.employee_code && s.employee_code === emp.employee_code));
+    const existing = existingSnapByKey.get(emp.id) ?? (emp.employee_code ? existingSnapByKey.get(emp.employee_code) : undefined);
     const mAdd = (existing?.manual_base_add_vnd ?? 0) + (existing?.manual_ot_add_vnd ?? 0) + (existing?.manual_bonus_vnd ?? 0);
     const mDed = (existing?.manual_advance_deduct_vnd ?? 0) + (existing?.manual_kpi_deduct_vnd ?? 0) + (existing?.manual_uniform_deduct_vnd ?? 0);
     const finalGross = r.gross + mAdd, finalNet = Math.max(0, finalGross - r.deductions - r.advance - mDed);

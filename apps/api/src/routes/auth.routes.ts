@@ -112,11 +112,25 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
-    if (request.auth) {
-      const u = ctx.db.users.get(request.auth.user.id) ?? request.auth.user;
-      await tolerantWrite(() => ctx.db.users.update(u.id, u.version, { session_version: u.session_version + 1 }, u.id));
-      ctx.realtime()?.forceLogout(u.id, 'Bạn đã đăng xuất khỏi hệ thống');
-      await ctx.audit.record(auditContext(request), { action: 'auth.logout', entity: 'USERS', entityId: u.id });
+    let targetUserId = request.auth?.user.id ?? '';
+    if (!targetUserId) {
+      const refreshToken = request.cookies[REFRESH_COOKIE];
+      if (refreshToken) {
+        try {
+          const claims = await ctx.tokens.verifyRefresh(refreshToken);
+          targetUserId = claims.sub;
+        } catch {
+          // Refresh token không hợp lệ hoặc đã hết hạn — chỉ cần xóa cookie.
+        }
+      }
+    }
+    if (targetUserId) {
+      const u = ctx.db.users.get(targetUserId) ?? request.auth?.user;
+      if (u) {
+        await tolerantWrite(() => ctx.db.users.update(u.id, u.version, { session_version: u.session_version + 1 }, u.id));
+        ctx.realtime()?.forceLogout(u.id, 'Bạn đã đăng xuất khỏi hệ thống');
+        await ctx.audit.record(auditContext(request), { action: 'auth.logout', entity: 'USERS', entityId: u.id });
+      }
     }
     clearSession(reply);
     return sendSuccess(request, 'Đăng xuất thành công', { ok: true });

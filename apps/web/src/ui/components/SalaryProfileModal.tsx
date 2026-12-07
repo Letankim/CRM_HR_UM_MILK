@@ -4,7 +4,7 @@ import { App, Col, Form, Input, Modal, Row, Select } from 'antd';
 import { CloseOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { applyApiFormErrors, clearChangedFieldErrors } from '@/lib/form-error';
 import type { OperationsConfigResponse } from './OperationsConfigCard';
@@ -36,11 +36,19 @@ export function SalaryProfileModal({ open, mode, employee, base, employees, onCl
   const opSettingsQ = useQuery({
     queryKey: ['operations-config'],
     queryFn: () => api.get<OperationsConfigResponse>('/admin/operations-config'),
+    enabled: open,
     staleTime: 60_000,
   });
 
+  const initKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = '';
+      return;
+    }
+    const nextKey = `${mode}:${employee?.id ?? ''}:${base?.id ?? ''}:${base?.version ?? ''}`;
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
     form.resetFields();
     const from =
       mode === 'EDIT' && base
@@ -70,7 +78,7 @@ export function SalaryProfileModal({ open, mode, employee, base, employees, onCl
       change_reason: mode === 'EDIT' ? base?.changeReason : mode === 'ADJUST' ? 'Điều chỉnh tăng lương định kỳ' : 'Thiết lập lương ban đầu',
       note: mode === 'EDIT' ? base?.note : '',
     });
-  }, [open, mode, base, employee, form, opSettingsQ.data]);
+  }, [open, mode, base, employee, form, opSettingsQ.data?.settings]);
 
   const mut = useMutation({
     mutationFn: (v: Record<string, unknown>) => {

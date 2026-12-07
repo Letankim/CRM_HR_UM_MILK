@@ -7,14 +7,17 @@ function getEnvMap(): Record<string, string | undefined> | undefined {
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 }
 
-function readEnv(keys: string[], fallback: string): string {
-  const env = getEnvMap();
-  if (!env) return fallback;
-  for (const key of keys) {
-    const val = env[key];
+function firstNonEmpty(values: Array<string | undefined>, fallback: string): string {
+  for (const val of values) {
     if (val && val.trim().length > 0) return val.trim();
   }
   return fallback;
+}
+
+function readEnv(keys: string[], fallback: string): string {
+  const env = getEnvMap();
+  if (!env) return fallback;
+  return firstNonEmpty(keys.map((k) => env[k]), fallback);
 }
 
 function readEnvNumber(keys: string[], fallback: number): number {
@@ -23,33 +26,41 @@ function readEnvNumber(keys: string[], fallback: number): number {
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
 
+declare const process: { env?: Record<string, string | undefined> } | undefined;
+
+/**
+ * Truy cập tĩnh `process.env.NEXT_PUBLIC_*` để Next.js bundler có thể inline ở client bundle,
+ * đồng thời fallback sang biến server `APP_*` trên Node.js.
+ */
+const _p = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+
 export const SYSTEM_CONFIG = {
   /** Định danh nền tảng phần mềm nhân sự (AHr — sản phẩm thuộc Auto stack) */
-  productName: readEnv(['NEXT_PUBLIC_APP_PRODUCT_NAME', 'APP_PRODUCT_NAME'], 'AHr'),
+  productName: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_PRODUCT_NAME : undefined, _p?.env?.APP_PRODUCT_NAME], 'AHr'),
   /** Tên thương hiệu / doanh nghiệp vận hành hiển thị trên Báo cáo & Email */
-  brandName: readEnv(['NEXT_PUBLIC_APP_BRAND_NAME', 'APP_BRAND_NAME'], 'ỤM BÒ MILK'),
+  brandName: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_BRAND_NAME : undefined, _p?.env?.APP_BRAND_NAME], 'ỤM BÒ MILK'),
   /** Tên đầy đủ của hệ thống */
-  systemTitle: readEnv(
-    ['NEXT_PUBLIC_APP_SYSTEM_TITLE', 'APP_SYSTEM_TITLE'],
+  systemTitle: firstNonEmpty(
+    [typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_SYSTEM_TITLE : undefined, _p?.env?.APP_SYSTEM_TITLE],
     'AHr — Hệ thống Quản trị Nhân sự',
   ),
   /** Phụ đề dưới logo Sidebar */
-  brandSubtitle: readEnv(['NEXT_PUBLIC_APP_BRAND_SUBTITLE', 'APP_BRAND_SUBTITLE'], 'HỆ THỐNG NHÂN SỰ'),
+  brandSubtitle: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_BRAND_SUBTITLE : undefined, _p?.env?.APP_BRAND_SUBTITLE], 'HỆ THỐNG NHÂN SỰ'),
   /** Ký hiệu viết tắt trên biểu tượng Logo (2-3 ký tự) */
-  brandShortCode: readEnv(['NEXT_PUBLIC_APP_SHORT_CODE', 'APP_SHORT_CODE'], 'AHr'),
+  brandShortCode: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_SHORT_CODE : undefined, _p?.env?.APP_SHORT_CODE], 'AHr'),
   /** Tiền tố tiêu đề Email doanh nghiệp (có thể đổi trong .env: APP_EMAIL_SUBJECT_PREFIX) */
-  emailSubjectPrefix: readEnv(
-    ['NEXT_PUBLIC_APP_EMAIL_SUBJECT_PREFIX', 'APP_EMAIL_SUBJECT_PREFIX'],
+  emailSubjectPrefix: firstNonEmpty(
+    [typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_EMAIL_SUBJECT_PREFIX : undefined, _p?.env?.APP_EMAIL_SUBJECT_PREFIX],
     '[Ụm Bò Milk HR]',
   ),
   /** Tên miền email nội bộ mặc định của doanh nghiệp */
-  companyDomain: readEnv(['NEXT_PUBLIC_APP_COMPANY_DOMAIN', 'APP_COMPANY_DOMAIN'], 'umbomilk.vn'),
+  companyDomain: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_COMPANY_DOMAIN : undefined, _p?.env?.APP_COMPANY_DOMAIN], 'umbomilk.vn'),
   /** Đơn vị phát triển / vận hành kỹ thuật */
-  vendorName: readEnv(['NEXT_PUBLIC_APP_VENDOR_NAME', 'APP_VENDOR_NAME'], 'Auto Stack'),
+  vendorName: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_VENDOR_NAME : undefined, _p?.env?.APP_VENDOR_NAME], 'Auto Stack'),
   /** Phiên bản hệ thống hiển thị ở chân Sidebar và Health-check */
-  version: readEnv(['NEXT_PUBLIC_APP_VERSION', 'APP_VERSION'], 'v5.1.0'),
+  version: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_VERSION : undefined, _p?.env?.APP_VERSION], 'v5.1.0'),
   /** Múi giờ chuẩn của toàn chuỗi cửa hàng */
-  timezone: readEnv(['NEXT_PUBLIC_APP_TIMEZONE', 'APP_TIMEZONE'], 'Asia/Ho_Chi_Minh'),
+  timezone: firstNonEmpty([typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_APP_TIMEZONE : undefined, _p?.env?.APP_TIMEZONE], 'Asia/Ho_Chi_Minh'),
   /** Tham số mặc định chu kỳ thử việc (có thể cấu hình lại trong bảng POLICIES) */
   defaults: {
     probationCycleDays: readEnvNumber(['APP_PROBATION_CYCLE_DAYS'], 12),

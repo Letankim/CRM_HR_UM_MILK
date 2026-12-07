@@ -69,7 +69,7 @@ function PayrollView() {
   const refreshAll = async () => {
     setManualRefreshing(true);
     try {
-      if (currentPeriod) await api.get(`/admin/payroll/periods/${currentPeriod.id}/snapshots?refresh=1`);
+      await api.get('/admin/payroll/periods?refresh=1');
       await Promise.all(['payroll-periods', 'payroll-periods-report', 'payroll-snapshots', 'payroll-reconcile', 'payroll-items', 'payroll-revenue-inputs', 'salary-profiles', 'payroll-finance-signature'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
       message.success('Đã đồng bộ và cập nhật dữ liệu bảng lương & đối soát công mới nhất');
     } catch (e) {
@@ -77,11 +77,13 @@ function PayrollView() {
     } finally { setManualRefreshing(false); }
   };
   const handleExportSheet = async () => {
-    if (!currentPeriod) return;
+    if (!currentPeriod || manualRefreshing) return;
+    setManualRefreshing(true);
     try {
       const res = await api.get<{ period: PayPeriodRow; snapshots: PayrollSnapshotItem[] }>(`/admin/payroll/periods/${currentPeriod.id}/snapshots?page=1&per_page=500`);
       exportPayrollSheet(currentPeriod, res.snapshots);
     } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xuất bảng lương Excel thất bại'); }
+    finally { setManualRefreshing(false); }
   };
 
   return (

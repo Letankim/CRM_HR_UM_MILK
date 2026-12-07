@@ -161,6 +161,7 @@ export function evaluatePreScreenScores14(
   }
   for (const c of PRE_SCREEN_CRITERIA_14) {
     const rawVal = Number(scores[c.key] ?? 0);
+    if (!Number.isFinite(rawVal)) continue;
     if (rawVal < 0) {
       const rejectOpt = c.options.find((o) => o.isReject);
       rejectReasons.push(rejectOpt?.rejectReason || `Loại trực tiếp tại câu ${c.stt}: ${c.question}`);

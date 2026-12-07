@@ -98,6 +98,7 @@ export async function accountBulkRoutes(app: FastifyInstance, ctx: AppContext) {
         request, before, requestedRole: body.role, effectiveBranchScope,
         beforePermissionsJson: before.permissions_json, nextPermissionsJson,
       });
+      if (before.version !== body.version) throw Errors.conflict(undefined, before.version);
       const passwordHash = await validateAndHashAccountSecret(effectiveRole, body.secret);
 
       const nextEmployeeCode = await syncEmployeeFromAccount(ctx, {

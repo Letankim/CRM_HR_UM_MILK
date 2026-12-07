@@ -40,8 +40,17 @@ export function parseEmployeeContracts(raw?: string | null): EmployeeContractIte
   } catch { return []; }
 }
 
+function contractStorageDirs(ctx: AppContext, safeCode: string): string[] {
+  const primary = resolve(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode);
+  const cwd = resolve(process.cwd());
+  const isInsideApiDir = cwd.endsWith(`${sep}apps${sep}api`) || cwd.endsWith('/apps/api');
+  if (isInsideApiDir) return [primary];
+  const fallback = resolve(cwd, 'apps', 'api', 'storage', 'contracts', safeCode);
+  return fallback === primary ? [primary] : [primary, fallback];
+}
+
 export async function saveContractToDisk(ctx: AppContext, safeCode: string, fileDiskName: string, buf: Buffer): Promise<void> {
-  for (const dir of [join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode), join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode)]) {
+  for (const dir of contractStorageDirs(ctx, safeCode)) {
     const safePath = safeContractPath(dir, fileDiskName);
     if (safePath) try { await mkdir(dir, { recursive: true }); await writeFile(safePath, buf); } catch { /* ignore */ }
   }
@@ -49,7 +58,7 @@ export async function saveContractToDisk(ctx: AppContext, safeCode: string, file
 
 export async function deleteContractFromDisk(ctx: AppContext, safeCode: string, filePart?: string): Promise<void> {
   if (!filePart) return;
-  for (const dir of [join(ctx.env.LOCAL_STORAGE_DIR || './storage', 'contracts', safeCode), join(process.cwd(), 'apps', 'api', 'storage', 'contracts', safeCode)]) {
+  for (const dir of contractStorageDirs(ctx, safeCode)) {
     const safePath = safeContractPath(dir, filePart);
     if (safePath) try { await unlink(safePath); } catch { /* ignore */ }
   }

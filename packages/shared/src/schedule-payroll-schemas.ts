@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { EMPLOYEE_STAGES, toSelectOptions } from './enums.js';
-import { zSystemColumns } from './schemas.js';
+import { zNumOrDefault, zSystemColumns, emptyToUndefined } from './schemas.js';
 
 export const PAY_RATE_TYPES = ['HOURLY', 'MONTHLY', 'SHIFT'] as const;
 export type PayRateType = (typeof PAY_RATE_TYPES)[number];
@@ -92,12 +92,12 @@ export const zShiftAssignment = zSystemColumns.extend({
   shift_template_id: z.string().default(''),
   start_at: z.string().default('07:00'),
   end_at: z.string().default('12:00'),
-  status: z.enum(SHIFT_ASSIGNMENT_STATUSES).default('DRAFT'),
+  status: emptyToUndefined(z.enum(SHIFT_ASSIGNMENT_STATUSES).default('DRAFT')),
   source: z.string().default('MANUAL'),
-  employee_stage: z.enum(EMPLOYEE_STAGES).default('PROBATION'),
-  day_type: z.enum(['WORK', 'OFF', 'OT']).default('WORK'),
+  employee_stage: emptyToUndefined(z.enum(EMPLOYEE_STAGES).default('PROBATION')),
+  day_type: emptyToUndefined(z.enum(['WORK', 'OFF', 'OT']).default('WORK')),
   shift_code: z.string().default('CA_SANG'),
-  scheduled_hours: z.coerce.number().min(0).default(5),
+  scheduled_hours: zNumOrDefault(5, z.number().min(0)),
   swapped_from_employee_id: z.string().default(''),
   replacement_for_employee_id: z.string().default(''),
   published_at: z.string().default(''),
@@ -112,16 +112,16 @@ export const zPayrollItem = zSystemColumns.extend({
   employee_id: z.string().min(1),
   branch_id: z.string().default(''),
   work_date: z.string().default(''),
-  item_type: z.enum(PAYROLL_ITEM_TYPES).default('BONUS_ATTENDANCE'),
+  item_type: emptyToUndefined(z.enum(PAYROLL_ITEM_TYPES).default('BONUS_ATTENDANCE')),
   category_code: z.string().default('BONUS'),
   title: z.string().min(1),
-  direction: z.enum(['ADD', 'DEDUCT']).default('ADD'),
-  quantity: z.coerce.number().min(0).default(1),
+  direction: emptyToUndefined(z.enum(['ADD', 'DEDUCT']).default('ADD')),
+  quantity: zNumOrDefault(1, z.number().min(0)),
   unit_amount_vnd: z.coerce.number().min(0).default(0),
   total_amount_vnd: z.coerce.number().min(0).default(0),
   source_ref_id: z.string().default(''),
   policy_version: z.string().default('v5.1'),
-  approval_status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('APPROVED'),
+  approval_status: emptyToUndefined(z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('APPROVED')),
   approved_by: z.string().default(''),
   approved_at: z.string().default(''),
   note: z.string().default(''),
@@ -131,7 +131,7 @@ export type PayrollItem = z.infer<typeof zPayrollItem>;
 /** Phiên bản điều chỉnh phiếu lương sau PUBLISHED (không sửa đè phiếu gốc) */
 export const zPayslipRevision = zSystemColumns.extend({
   payslip_id: z.string().min(1),
-  revision: z.coerce.number().int().min(1),
+  revision: zNumOrDefault(1, z.number().int().min(1)),
   reason: z.string().min(1),
   delta_vnd: z.coerce.number(),
   created_reason_by: z.string().default(''),

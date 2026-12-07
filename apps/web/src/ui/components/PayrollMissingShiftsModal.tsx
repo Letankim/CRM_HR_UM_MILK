@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { exportToExcel } from '@/lib/export-excel';
 import { useClientPagination } from '../hooks/useClientPagination';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { buildClickableRowProps } from './BulkActionBar';
 import type { MissingShiftDetailItem, PayPeriodRow, PayrollSnapshotItem } from './payroll-types';
 import { ShiftAttendanceDetailModal } from './ShiftAttendanceDetailModal';
@@ -36,6 +37,7 @@ export function PayrollMissingShiftsModal({
   open, period, selectedEmployee, allMissingShifts, onClose, onShowAll, onOpenPayslip,
 }: Props) {
   const [q, setQ] = useState('');
+  const debouncedQ = useDebouncedValue(q, 400);
   const [issueFilter, setIssueFilter] = useState<string>('ALL');
   const [attShiftId, setAttShiftId] = useState<string | null>(null);
   const pagination = useClientPagination(10, 'ca thiếu');
@@ -47,7 +49,7 @@ export function PayrollMissingShiftsModal({
   }, [selectedEmployee, allMissingShifts]);
 
   const filtered = useMemo(() => {
-    const kw = q.trim().toLowerCase();
+    const kw = debouncedQ.trim().toLowerCase();
     return baseList.filter((item) => {
       if (issueFilter === 'ABSENT' && item.issueType !== 'ABSENT') return false;
       if (issueFilter === 'MISSING_PUNCH' && item.issueType !== 'MISSING_CHECKOUT' && item.issueType !== 'MISSING_CHECKIN') return false;
@@ -60,7 +62,7 @@ export function PayrollMissingShiftsModal({
       }
       return true;
     });
-  }, [baseList, q, issueFilter]);
+  }, [baseList, debouncedQ, issueFilter]);
 
   const handleExport = () => {
     exportToExcel({

@@ -118,7 +118,14 @@ export default function PublicInterviewRsvpPage() {
               </Space>
             </Descriptions.Item>
             <Descriptions.Item label="Thời gian phỏng vấn">
-              <Tag color="blue" style={{ fontSize: 13, fontWeight: 600 }}>{String(info.start_at).slice(0, 16).replace('T', ' ')} ({info.duration_minutes || 30} phút)</Tag>
+              <Tag color="blue" style={{ fontSize: 13, fontWeight: 600 }}>
+                {(() => {
+                  const d = new Date(String(info.start_at));
+                  return Number.isNaN(d.getTime())
+                    ? String(info.start_at).slice(0, 16).replace('T', ' ')
+                    : d.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric', hour12: false });
+                })()} ({info.duration_minutes || 30} phút)
+              </Tag>
             </Descriptions.Item>
             {info.meet_link && (
               <Descriptions.Item label="Phòng họp Google Meet">

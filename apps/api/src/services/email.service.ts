@@ -27,6 +27,7 @@ export function isSyntheticDemoEmail(email?: string): boolean {
 
 export class EmailService {
   private readonly history: SentEmailRecord[] = [];
+  private readonly hydratedLogIds = new Set<string>();
   private readonly dedupeMap = new Map<string, { exp: number; record: SentEmailRecord }>();
   private readonly batchItems = new Map<string, SendEmailInput[]>();
   private db?: Database; private activeRun: Promise<void> | null = null; private timer: ReturnType<typeof setTimeout> | null = null;
@@ -58,10 +59,11 @@ export class EmailService {
 
   hydrateFromDatabase(): void {
     if (!this.db || !this.db.isReady()) return;
-    const knownLogIds = new Set(this.history.map((r) => r.deliveryLogId).filter(Boolean));
-    let addedPending = false;
-    for (const log of this.db.deliveryLogs.all().filter((l) => l.channel === 'EMAIL')) {
-      if (knownLogIds.has(log.id)) continue;
+    for (const r of this.history) if (r.deliveryLogId) this.hydratedLogIds.add(r.deliveryLogId);
+    let added = false, addedPending = false;
+    for (const log of this.db.deliveryLogs.all()) {
+      if (log.channel !== 'EMAIL' || this.hydratedLogIds.has(log.id)) continue;
+      this.hydratedLogIds.add(log.id);
       const cleanTo = (log.recipient_user_id || '').trim().toLowerCase();
       if (!cleanTo.includes('@') || isSyntheticDemoEmail(cleanTo)) continue;
       const status: SentEmailRecord['status'] = log.status === 'PENDING' ? 'QUEUED' : log.status === 'FAILED' ? 'FAILED' : 'SENT';
@@ -69,10 +71,13 @@ export class EmailService {
       rec.id = `mail_${log.id}`; rec.deliveryLogId = log.id; rec.queuedAt = log.sent_at || log.created_at;
       rec.sentAt = log.delivered_at || log.sent_at || ''; rec.attempts = log.attempts || (status === 'QUEUED' ? 0 : 1); rec.error = log.last_error || undefined;
       this.history.push(rec);
+      added = true;
       if (status === 'QUEUED') addedPending = true;
     }
-    this.history.sort((a, b) => (b.sentAt || b.queuedAt).localeCompare(a.sentAt || a.queuedAt));
-    if (this.history.length > 200) this.history.length = 200;
+    if (added) {
+      this.history.sort((a, b) => (b.sentAt || b.queuedAt).localeCompare(a.sentAt || a.queuedAt));
+      if (this.history.length > 200) this.history.length = 200;
+    }
     if (addedPending) this.scheduleNextBatch(300);
   }
 

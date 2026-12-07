@@ -27,6 +27,25 @@ export const zBool = z.preprocess((v) => {
 }, z.boolean());
 
 /**
+ * Số đọc từ Google Sheets (ô trống là "").
+ * Tránh lỗi JS `Number("") === 0` làm vô hiệu hóa `.default(fallback)` của Zod.
+ */
+export function zNumOrDefault<T extends z.ZodNumber>(fallback: number, schema: T): z.ZodEffects<T, z.output<T>, unknown> {
+  return z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? fallback : Number(v)),
+    schema,
+  );
+}
+
+/**
+ * Chuẩn hóa ô trống `""` từ Google Sheets thành `undefined` để kích hoạt `.default(...)` của Zod,
+ * nhưng KHÔNG nuốt giá trị lỗi khác rỗng (để Reconciliation phát hiện được SCHEMA_INVALID_ROW).
+ */
+export function emptyToUndefined<T extends z.ZodTypeAny>(schema: T) {
+  return z.preprocess((v) => (v === '' || v === null || v === undefined ? undefined : v), schema);
+}
+
+/**
  * Chuẩn hóa số điện thoại Việt Nam về dạng mặc định bắt đầu bằng số 0 (10 chữ số, ví dụ 0901000001).
  * Tự động chuyển đổi nếu người dùng dán dạng +84... hoặc 84... về 0...
  */
@@ -45,7 +64,7 @@ export const zSystemColumns = z.object({
   created_by: z.string(),
   updated_at: zDateTime,
   updated_by: z.string(),
-  version: z.coerce.number().int().min(1),
+  version: zNumOrDefault(1, z.number().int().min(1)),
   is_deleted: zBool.default(false),
 });
 
@@ -79,10 +98,14 @@ export const zShiftTemplate = zSystemColumns.extend({
   end_time: z.string().default('12:00'),
   effective_from: z.string().default('2026-01-01'),
   effective_to: z.string().default(''),
-  status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
+  status: emptyToUndefined(z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE')),
   shift_group: z.string().default('STORE'),
-  break_minutes: z.coerce.number().int().min(0).default(0),
-  standard_hours: z.preprocess((v) => (v === '' || v === null || v === undefined || Number(v) < 0.5 ? 5 : Number(v)), z.number().min(0.5)),
+  break_minutes: zNumOrDefault(0, z.number().int().min(0)),
+  standard_hours: z.preprocess((v) => {
+    if (v === '' || v === null || v === undefined) return 5;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0.5 ? n : 5;
+  }, z.number().min(0.5)),
   is_overnight: zBool.default(false),
   note: z.string().default(''),
 });
@@ -98,8 +121,8 @@ export const zUser = zSystemColumns.extend({
   branch_scope: z.string().default('ALL'),
   employee_id: z.string().default(''),
   status: z.enum(ACCOUNT_STATUSES),
-  session_version: z.coerce.number().int().min(1),
-  failed_login_count: z.coerce.number().int().min(0).default(0),
+  session_version: zNumOrDefault(1, z.number().int().min(1)),
+  failed_login_count: zNumOrDefault(0, z.number().int().min(0)),
   locked_until: z.string().default(''),
   last_login_at: z.string().default(''),
   activated_by: z.string().default(''),

@@ -143,7 +143,7 @@ export function AttendanceEventsTable({ externalFilters }: Props) {
   };
   const sessionsUrl = useMemo(() => `/admin/attendance/sessions?${buildSp(page, perPage)}`, [page, perPage, effBranch, effShift, effState, effQ]); // eslint-disable-line react-hooks/exhaustive-deps
   const sessionsQ = useQuery({ queryKey: ['attendance-sessions', effBranch, effShift, effState, effQ, page, perPage], queryFn: () => api.list<AttendanceEventRow>(sessionsUrl) });
-  const refreshAttendance = () => ['attendance-sessions', 'attendance-all', 'nv-attendance', 'my-attendance', 'schedules', 'nv-schedules'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const refreshAttendance = () => ['attendance-sessions', 'attendance-sessions-count', 'attendance-all', 'nv-attendance', 'my-attendance', 'schedules', 'nv-schedules'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
 
   const deleteMut = useMutation({
     mutationFn: async (items: AttendanceEventRow[]) => {
@@ -152,8 +152,9 @@ export function AttendanceEventsTable({ externalFilters }: Props) {
         for (const t of (targets.length ? targets : [r])) await api.delete(`/admin/attendance/events/${t.id}`, { version: t.version ?? 1 });
       }
     },
-    onSuccess: () => { message.success('Đã xóa bản ghi điểm danh của ca làm việc'); refreshAttendance(); },
+    onSuccess: () => { message.success('Đã xóa bản ghi điểm danh của ca làm việc'); },
     onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Xóa thất bại'),
+    onSettled: () => { refreshAttendance(); },
   });
 
   const handleExportExcel = async () => {

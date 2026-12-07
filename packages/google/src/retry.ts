@@ -10,12 +10,42 @@ export interface RetryOptions {
   onRetry?: (attempt: number, error: unknown) => void;
 }
 
+const RETRYABLE_NET_CODES = new Set([
+  'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'ESOCKETTIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+const RETRYABLE_403_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'backendError']);
+
 export function isRetryableGoogleError(error: unknown): boolean {
-  const e = error as { code?: number | string; status?: number; response?: { status?: number } };
+  const e = error as {
+    code?: number | string;
+    status?: number;
+    cause?: { code?: string };
+    errors?: Array<{ reason?: string }>;
+    response?: { status?: number; data?: { error?: { errors?: Array<{ reason?: string }> } } };
+  };
   const status = Number(e?.response?.status ?? e?.status ?? e?.code);
-  if (status === 429 || (status >= 500 && status < 600)) return true;
+  if (status === 408 || status === 429 || (status >= 500 && status < 600)) return true;
+  if (status === 403) {
+    const reasons = [
+      ...(e?.errors ?? []).map((x) => x?.reason),
+      ...(e?.response?.data?.error?.errors ?? []).map((x) => x?.reason),
+    ];
+    if (reasons.some((r) => r && RETRYABLE_403_REASONS.has(r))) return true;
+  }
   const code = String(e?.code ?? '');
-  return ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'ESOCKETTIMEDOUT'].includes(code);
+  const causeCode = String(e?.cause?.code ?? '');
+  return RETRYABLE_NET_CODES.has(code) || RETRYABLE_NET_CODES.has(causeCode);
+}
+
+function getRetryAfterMs(error: unknown): number | null {
+  const headers = (error as { response?: { headers?: Record<string, string | undefined> } })?.response?.headers;
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
+  if (!raw) return null;
+  const sec = Number(raw);
+  if (Number.isFinite(sec) && sec > 0) return Math.min(60_000, sec * 1000);
+  const ts = Date.parse(raw);
+  if (Number.isFinite(ts) && ts > Date.now()) return Math.min(60_000, ts - Date.now());
+  return null;
 }
 
 /** Lỗi do refresh token bị thu hồi / hết hạn — cần cấp lại bằng "pnpm google:auth". */
@@ -40,9 +70,10 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
       attempt += 1;
       if (attempt > retries || !isRetryableGoogleError(error)) throw error;
       opts.onRetry?.(attempt, error);
-      const delay = Math.min(max, base * 2 ** (attempt - 1));
+      const retryAfter = getRetryAfterMs(error);
+      const delay = retryAfter ?? Math.min(max, base * 2 ** (attempt - 1));
       // Jitter 50–100% để các request không cùng thử lại một lúc.
-      await sleep(delay / 2 + Math.random() * (delay / 2));
+      await sleep(retryAfter ? retryAfter : delay / 2 + Math.random() * (delay / 2));
     }
   }
 }
