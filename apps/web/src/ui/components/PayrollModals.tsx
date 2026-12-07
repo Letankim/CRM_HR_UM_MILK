@@ -4,7 +4,7 @@ import { App, Col, Form, Input, InputNumber, Modal, Row, Select } from 'antd';
 import { CloseOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { PAYROLL_ITEM_TYPE_OPTIONS } from '@umbm/shared';
 import { api } from '@/lib/api';
 import { applyApiFormErrors, clearChangedFieldErrors } from '@/lib/form-error';
@@ -21,6 +21,7 @@ export function CreatePeriodModal({ open, onClose }: { open: boolean; onClose: (
     onSuccess: () => {
       message.success('Đã tạo kỳ lương mới và tự động tính bảng lương cho toàn bộ nhân sự');
       qc.invalidateQueries({ queryKey: ['payroll-periods'] });
+      qc.invalidateQueries({ queryKey: ['payroll-periods-report'] });
       onClose();
     },
     onError: (e) => {
@@ -43,7 +44,7 @@ export function CreatePeriodModal({ open, onClose }: { open: boolean; onClose: (
       width={640}
       title="Khởi tạo Kỳ Lương Mới"
       open={open}
-      onOk={async () => mut.mutate(await form.validateFields())}
+      onOk={async () => { try { mut.mutate(await form.validateFields()); } catch { /* antd form highlights invalid fields */ } }}
       onCancel={onClose}
       okText="Khởi tạo kỳ lương"
       cancelText="Hủy bỏ"
@@ -52,7 +53,7 @@ export function CreatePeriodModal({ open, onClose }: { open: boolean; onClose: (
       confirmLoading={mut.isPending}
       forceRender
     >
-      <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
+      <Form form={form} layout="vertical" style={{ marginTop: 12 }} onValuesChange={(changed) => clearChangedFieldErrors(form, changed)}>
         <Form.Item name="name" label="Tên kỳ lương" rules={[{ required: true }]}>
           <Input placeholder="Ví dụ: Kỳ lương Tháng 10/2026" />
         </Form.Item>
@@ -82,29 +83,27 @@ export function PayrollItemModal({
   const [form] = Form.useForm();
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const employeesRef = useRef(employees);
+  employeesRef.current = employees;
+  const prevOpenRef = useRef<{ open: boolean; editingId?: string }>({ open: false });
 
   useEffect(() => {
-    if (!open) return;
+    const prev = prevOpenRef.current;
+    prevOpenRef.current = { open, editingId: editing?.id };
+    if (!open || (prev.open && prev.editingId === editing?.id)) return;
     if (editing) {
       form.setFieldsValue({
-        employee_id: editing.employeeId,
-        item_type: editing.itemType,
-        title: editing.title,
-        quantity: editing.quantity,
-        unit_amount_vnd: editing.unitAmountVnd,
-        note: editing.note,
+        employee_id: editing.employeeId, item_type: editing.itemType, title: editing.title,
+        quantity: editing.quantity, unit_amount_vnd: editing.unitAmountVnd, note: editing.note,
       });
     } else {
       form.resetFields();
       form.setFieldsValue({
-        employee_id: employees[0]?.value,
-        item_type: 'BONUS_KPI',
-        title: 'Thưởng hoàn thành chỉ tiêu doanh số / KPI tháng',
-        quantity: 1,
-        unit_amount_vnd: 500000,
+        employee_id: employeesRef.current[0]?.value, item_type: 'BONUS_KPI',
+        title: 'Thưởng hoàn thành chỉ tiêu doanh số / KPI tháng', quantity: 1, unit_amount_vnd: 500000,
       });
     }
-  }, [open, editing, employees, form]);
+  }, [open, editing, form]);
 
   const mut = useMutation({
     mutationFn: (v: Record<string, unknown>) =>
@@ -113,9 +112,7 @@ export function PayrollItemModal({
         : api.post('/admin/payroll/items', { ...v, period_id: periodId }),
     onSuccess: () => {
       message.success(editing ? 'Đã cập nhật khoản thưởng / điều chỉnh' : 'Đã thêm khoản thưởng / điều chỉnh và tính lại bảng lương');
-      qc.invalidateQueries({ queryKey: ['payroll-items'] });
-      qc.invalidateQueries({ queryKey: ['payroll-snapshots'] });
-      qc.invalidateQueries({ queryKey: ['payroll-periods'] });
+      ['payroll-items', 'payroll-snapshots', 'payroll-reconcile', 'payroll-periods', 'payroll-periods-report'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
       onClose();
     },
     onError: (e) => message.error(applyApiFormErrors(form, e, { fallbackMessage: 'Không thể lưu khoản thưởng / điều chỉnh' })),
@@ -126,7 +123,7 @@ export function PayrollItemModal({
       width={660}
       title={editing ? 'Chỉnh sửa Khoản Thưởng / Phụ cấp / Khấu trừ' : 'Thêm Khoản Thưởng / Phụ cấp / Điều chỉnh Lương'}
       open={open}
-      onOk={async () => mut.mutate(await form.validateFields())}
+      onOk={async () => { try { mut.mutate(await form.validateFields()); } catch { /* antd form highlights invalid fields */ } }}
       onCancel={onClose}
       okText={editing ? 'Lưu cập nhật' : 'Thêm khoản mục'}
       cancelText="Hủy bỏ"
@@ -135,7 +132,7 @@ export function PayrollItemModal({
       confirmLoading={mut.isPending}
       forceRender
     >
-      <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
+      <Form form={form} layout="vertical" style={{ marginTop: 12 }} onValuesChange={(changed) => clearChangedFieldErrors(form, changed)}>
         <Form.Item name="employee_id" label="Nhân sự" rules={[{ required: true }]}>
           <Select showSearch optionFilterProp="label" options={employees} />
         </Form.Item>

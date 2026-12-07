@@ -1,16 +1,10 @@
 'use client';
 
 import { App, Button, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Tabs } from 'antd';
-import {
-  CloseOutlined,
-  EnvironmentOutlined,
-  PlusOutlined,
-  SaveOutlined,
-  ShopOutlined,
-  ThunderboltOutlined,
-} from '@ant-design/icons';
+import { CloseOutlined, EnvironmentOutlined, PlusOutlined, SaveOutlined, ShopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import dayjs from 'dayjs';
 import { BRANCH_STATUS_OPTIONS } from '@umbm/shared';
 import { api } from '@/lib/api';
 import { generateBranchCode } from '@/lib/auto-generate';
@@ -39,6 +33,9 @@ export function BranchFormModal({
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState('info');
   const [locatingGps, setLocatingGps] = useState(false);
+  const existingCodesRef = useRef(existingCodes);
+  existingCodesRef.current = existingCodes;
+  const prevOpenRef = useRef<{ open: boolean; editingId?: string }>({ open: false });
   const watchedLat = Form.useWatch('lat', form);
   const watchedLng = Form.useWatch('lng', form);
   const watchedRadius = Form.useWatch('radius_m', form);
@@ -65,29 +62,22 @@ export function BranchFormModal({
   };
 
   useEffect(() => {
-    if (!open) return;
+    const prev = prevOpenRef.current;
+    prevOpenRef.current = { open, editingId: editing?.id };
+    if (!open || (prev.open && prev.editingId === editing?.id)) return;
     setActiveTab('info');
     if (editing) {
       form.setFieldsValue({
-        code: editing.code,
-        name: editing.name,
-        address: editing.address,
-        lat: editing.lat,
-        lng: editing.lng,
-        radius_m: editing.radiusM,
-        max_accuracy_m: editing.maxAccuracyM,
-        open_time: editing.openTime,
-        close_time: editing.closeTime,
-        phone_contact: editing.phoneContact,
-        effective_from: editing.effectiveFrom,
-        status: editing.status,
-        note: editing.note ?? '',
+        code: editing.code, name: editing.name, address: editing.address,
+        lat: editing.lat, lng: editing.lng, radius_m: editing.radiusM, max_accuracy_m: editing.maxAccuracyM,
+        open_time: editing.openTime, close_time: editing.closeTime, phone_contact: editing.phoneContact,
+        effective_from: editing.effectiveFrom, status: editing.status, note: editing.note ?? '',
       });
     } else {
       form.resetFields();
-      form.setFieldsValue({ code: generateBranchCode(existingCodes) });
+      form.setFieldsValue({ code: generateBranchCode(existingCodesRef.current), effective_from: dayjs().format('YYYY-MM-DD') });
     }
-  }, [open, editing, existingCodes, form]);
+  }, [open, editing, form]);
 
   const mutation = useMutation({
     mutationFn: (values: BranchFormValues) =>
@@ -118,7 +108,14 @@ export function BranchFormModal({
     <Modal
       title={editing ? `Cấu hình Chi nhánh & Tọa độ GPS: ${editing.name}` : 'Thêm Chi nhánh mới'}
       open={open}
-      onOk={async () => mutation.mutate(await form.validateFields())}
+      onOk={async () => {
+        try {
+          mutation.mutate(await form.validateFields());
+        } catch (err: unknown) {
+          const f = String((err as { errorFields?: { name: (string | number)[] }[] })?.errorFields?.[0]?.name?.[0] ?? '');
+          setActiveTab(['lat', 'lng', 'radius_m', 'max_accuracy_m'].includes(f) ? 'gps' : 'info');
+        }
+      }}
       onCancel={onClose}
       okText={editing ? 'Lưu cập nhật' : 'Tạo chi nhánh'}
       cancelText="Hủy bỏ"
@@ -140,7 +137,7 @@ export function BranchFormModal({
           open_time: '07:00',
           close_time: '22:30',
           phone_contact: '0901000000',
-          effective_from: '2026-01-01',
+          effective_from: dayjs().format('YYYY-MM-DD'),
           status: 'ACTIVE',
         }}
         style={{ marginTop: 8 }}

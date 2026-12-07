@@ -41,7 +41,6 @@ export default function EmployeeHome() {
   const nowHm = useNowHm(), lateHours = useCheckoutLateHours();
 
   const myQ = useQuery({ queryKey: ['my-attendance'], queryFn: () => api.get<MyAttendanceData>('/my-attendance'), enabled: !!data });
-  const swapsQ = useQuery({ queryKey: ['nv-swaps'], queryFn: () => api.list<Record<string, unknown>>('/admin/shift-swaps?per_page=50'), enabled: !!data && data.user.role === 'CHINH_THUC' });
   const testsQ = useQuery({ queryKey: ['nv-tests'], queryFn: () => api.get<{ tests: Record<string, unknown>[]; assignments: Record<string, unknown>[] }>('/admin/tests/bank'), enabled: !!data });
   const commsQ = useQuery({ queryKey: ['nv-comms'], queryFn: () => api.get<{ announcements: Record<string, unknown>[] }>('/announcements'), enabled: !!data });
 
@@ -58,7 +57,7 @@ export default function EmployeeHome() {
   const pendingSwaps = (myQ.data?.swaps ?? []).filter((s) => s.status === 'PENDING_PEER' || s.status === 'PEER_ACCEPTED');
   const myTests = (testsQ.data?.assignments ?? []).filter((a) => !empId || a.employee_id === empId || a.employeeCode === empCode);
   const probationDaysTotal = myQ.data?.profile.probationCycleDays || SYSTEM_CONFIG.defaults.probationCycleDays;
-  const probationDaysPassed = myQ.data?.profile.probationDaysPassed ?? 7;
+  const probationDaysPassed = myQ.data?.profile.probationDaysPassed ?? 0;
   const cycle = myQ.data?.probationCycle;
   const canRegisterShift = Boolean(myQ.data?.canRegisterShift);
   const probationOffLimit = cycle?.offLimit ?? SYSTEM_CONFIG.defaults.probationOffDays;
@@ -81,10 +80,10 @@ export default function EmployeeHome() {
   );
 
   const probationCard = isProbation ? (
-    <Card size="small" title={<span><ClockCircleOutlined /> Tiến độ Chu kỳ Thử việc ({probationDaysTotal} ngày)</span>} style={{ marginBottom: isDesktop ? 0 : 12 }}>
-      <Progress percent={Math.round((probationDaysPassed / probationDaysTotal) * 100)} size="small" strokeColor={BRAND.primary} />
+    <Card size="small" loading={myQ.isLoading} title={<span><ClockCircleOutlined /> Tiến độ Chu kỳ Thử việc ({probationDaysTotal} ngày)</span>} style={{ marginBottom: isDesktop ? 0 : 12 }}>
+      <Progress percent={Math.min(100, Math.round((probationDaysPassed / probationDaysTotal) * 100))} size="small" strokeColor={BRAND.primary} />
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: BRAND.textSecondary, marginTop: 4 }}>
-        <span>Đã qua: <strong>{probationDaysPassed} ngày</strong> · Còn lại: <strong>{probationDaysTotal - probationDaysPassed} ngày</strong></span>
+        <span>Đã qua: <strong>{probationDaysPassed} ngày</strong> · Còn lại: <strong>{Math.max(0, probationDaysTotal - probationDaysPassed)} ngày</strong></span>
         <span>Nghỉ OFF: <strong>{usedOffCount}/{probationOffLimit} ngày</strong></span>
       </div>
     </Card>
@@ -99,7 +98,7 @@ export default function EmployeeHome() {
   );
 
   const shiftsCard = (
-    <Card size="small" title={<span><CalendarOutlined /> Ca làm việc đã phát hành của bạn</span>} extra={<Space size={8}><Button size="small" icon={<ReloadOutlined />} loading={myQ.isFetching} onClick={() => { myQ.refetch(); qc.invalidateQueries({ queryKey: ['my-earnings'] }); if (!isProbation && !isInternal) swapsQ.refetch(); }}>Làm mới</Button><Link href="/nv/lich" style={{ fontSize: 12 }}>Xem tất cả</Link></Space>} style={{ marginBottom: isDesktop ? 0 : 12 }}>
+    <Card size="small" title={<span><CalendarOutlined /> Ca làm việc đã phát hành của bạn</span>} extra={<Space size={8}><Button size="small" icon={<ReloadOutlined />} loading={myQ.isFetching} onClick={() => { myQ.refetch(); qc.invalidateQueries({ queryKey: ['my-earnings'] }); }}>Làm mới</Button><Link href="/nv/lich" style={{ fontSize: 12 }}>Xem tất cả</Link></Space>} style={{ marginBottom: isDesktop ? 0 : 12 }}>
       {displayShifts.length === 0 ? (
         <Typography.Text type="secondary">Chưa có ca làm việc nào được phân công cho bạn trong kỳ này.</Typography.Text>
       ) : (

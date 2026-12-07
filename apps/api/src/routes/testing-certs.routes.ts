@@ -120,11 +120,13 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
   app.put('/api/admin/tests/assignments/:id', { preHandler: requirePermission('test.manage') }, async (request) => {
     const { id } = request.params as { id: string }, body = zUpdateAssignmentBody.parse(request.body), before = ctx.db.testAssignments.get(id);
     if (!before) throw Errors.notFound('Đợt giao bài kiểm tra', id);
+    assertBranchAccess(request, before.branch_id);
     const nextTestId = body.test_id ?? before.test_id, nextEmpId = body.employee_id ?? before.employee_id;
     const test = ctx.db.testBank.get(nextTestId), bankTotal = test ? Math.max(1, parseRawQuestions(test.questions_json).length || test.total_questions || 1) : 1;
     const bankSample = test ? resolveBankSampleSize(test, bankTotal) : 1;
     const nextSampleSize = resolveAsgSampleSize({ exam_sample_size: body.exam_sample_size ?? before.exam_sample_size }, bankSample, bankTotal);
     const emp = ctx.db.employees.get(nextEmpId) ?? ctx.db.employees.find((e) => e.employee_code === nextEmpId);
+    if (emp) assertBranchAccess(request, emp.branch_id);
     const nextCloseAt = body.close_at || body.due_at || before.close_at, nextMaxAttempts = body.max_attempts ?? before.max_attempts;
     const nextAttemptsUsed = body.reset_attempts ? 0 : before.attempts_used;
     const nextStatus = before.passed ? 'PASSED' : nextAttemptsUsed === 0 ? 'ASSIGNED' : nextAttemptsUsed < nextMaxAttempts ? 'IN_PROGRESS' : 'FAILED';
@@ -136,6 +138,7 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
   app.delete('/api/admin/tests/assignments/:id', { preHandler: requirePermission('test.manage') }, async (request) => {
     const { id } = request.params as { id: string }, body = zDeleteVersionBody.parse(request.body ?? {}), before = ctx.db.testAssignments.get(id);
     if (!before) throw Errors.notFound('Đợt giao bài kiểm tra', id);
+    assertBranchAccess(request, before.branch_id);
     await ctx.db.testAssignments.softDelete(id, body.version ?? before.version, request.auth!.user.id);
     await ctx.audit.record(auditContext(request), { action: 'test_assignment.delete', entity: 'TEST_ASSIGNMENTS', entityId: id, before: { test_id: before.test_id, employee_id: before.employee_id } });
     return sendSuccess(request, 'Đã thu hồi đợt giao bài kiểm tra', { id });
@@ -144,8 +147,9 @@ export async function testingCertsRoutes(app: FastifyInstance, ctx: AppContext) 
   app.delete('/api/admin/tests/attempts/:id', { preHandler: requirePermission('test.manage') }, async (request) => {
     const { id } = request.params as { id: string }, body = zDeleteVersionBody.parse(request.body ?? {}), before = ctx.db.testAttempts.get(id);
     if (!before) throw Errors.notFound('Phiên làm bài kiểm tra', id);
-    await ctx.db.testAttempts.softDelete(id, body.version ?? before.version, request.auth!.user.id);
     const asg = ctx.db.testAssignments.get(before.assignment_id);
+    if (asg) assertBranchAccess(request, asg.branch_id);
+    await ctx.db.testAttempts.softDelete(id, body.version ?? before.version, request.auth!.user.id);
     if (asg) {
       const rem = ctx.db.testAttempts.all().filter((a) => a.assignment_id === asg.id && Boolean(a.submitted_at));
       const used = rem.length, best = rem.reduce((m, a) => Math.max(m, a.score_percent), 0), isPassed = rem.some((a) => a.passed);

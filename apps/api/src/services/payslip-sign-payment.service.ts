@@ -1,10 +1,10 @@
 import { DRIVE_FOLDERS, SYSTEM_CONFIG, type Employee, type Payslip, type User } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { findLinkedUserForEmployee } from '../routes/employee-mapper.js';
-import { resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
+import { resolveFinanceMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { queuePayslipPublishedEmails } from './action-email-dispatcher.js';
 import { runBackgroundSideEffect } from './background-write.js';
 import { ensureSyncedNotifications } from './notification-sync.service.js';
@@ -18,9 +18,7 @@ export async function notifyFinancePayslipConfirmed(ctx: AppContext, slip: Paysl
     periodId: slip.period_id, payslipId: slip.id, action: viaDirectSign ? 'SIGNED' : 'CONFIRMED',
   });
   const title = `Nhân sự ${slip.full_name} (${slip.employee_code}) đã ${viaDirectSign ? 'ký trực tiếp' : 'xác nhận'} phiếu lương`;
-  rt?.toTargets({ roles: ['FINANCE'], excludeUserId: actor.id }, SocketEvents.NOTIFICATION, {
-    kind: 'PAYROLL_CONFIRMED', entityId: slip.id, code: slip.payslip_code, title,
-  });
+  const body = `${slip.full_name} (${slip.employee_code}) đã ${viaDirectSign ? 'ký tay trực tiếp' : 'xác nhận đồng ý'} phiếu lương ${slip.payslip_code} (${slip.period_name}) — Thực lĩnh ${Number(slip.net_vnd || 0).toLocaleString('vi-VN')} đ.`;
   const financeUsers = ctx.db.users.filter((u) => u.role === 'FINANCE' && u.status === 'ACTIVE' && u.id !== actor.id);
   const seenEmails = new Set<string>(), origin = webOrigin(ctx), actorEmail = resolveUserPersonalRealEmail(ctx, actor);
   for (const u of financeUsers) {
@@ -35,13 +33,13 @@ export async function notifyFinancePayslipConfirmed(ctx: AppContext, slip: Paysl
         { label: 'Nhân sự xác nhận', value: `${slip.full_name} (${slip.employee_code})` },
         { label: 'Mã phiếu & Kỳ lương', value: `${slip.payslip_code} · ${slip.period_name}` },
         { label: 'Thực lĩnh (NET)', value: `${Number(slip.net_vnd || 0).toLocaleString('vi-VN')} đ` },
-        { label: 'Thời gian ký xác nhận', value: dayjs(slip.employee_confirmed_at || undefined).format('HH:mm DD/MM/YYYY') },
+        { label: 'Thời gian ký xác nhận', value: dayjs(slip.employee_confirmed_at || undefined).tz(APP_TZ).format('HH:mm DD/MM/YYYY') },
       ],
       actionLabel: 'Mở Bảng lương & Quét QR Thanh toán', actionUrl: `${origin}/admin/payroll`,
     }, { dedupeKey: `payslip_confirm_fin:${slip.id}:${to}` });
   }
   if (seenEmails.size === 0) {
-    const fallback = resolveSystemHrMailbox(ctx);
+    const fallback = resolveFinanceMailbox(ctx);
     if (fallback && fallback !== actorEmail) {
       seenEmails.add(fallback);
       ctx.email.enqueue({
@@ -54,7 +52,10 @@ export async function notifyFinancePayslipConfirmed(ctx: AppContext, slip: Paysl
     }
   }
   if (seenEmails.size > 0) void ctx.email.processQueueBatch(Math.min(6, seenEmails.size));
-  await runBackgroundSideEffect(() => ensureSyncedNotifications(ctx));
+  await ensureSyncedNotifications(ctx).catch(() => undefined);
+  rt?.toTargets({ roles: ['FINANCE'], excludeUserId: actor.id }, SocketEvents.NOTIFICATION, {
+    kind: 'PAYROLL_CONFIRMED', entityId: slip.id, code: slip.payslip_code, title, body, link: '/admin/payroll', actorId: actor.id,
+  });
 }
 
 /** Bước 4: Nhân viên ký tay trực tiếp trên màn hình (CẤM tải ảnh lên) & xác nhận phiếu lương */
@@ -144,23 +145,28 @@ export async function markPayslipsPaid(ctx: AppContext, ids: string[], paymentRe
         status: 'COMPLETED', note: paymentReference.trim(),
       }, actor.id),
     ));
-    const slipsByPeriod = new Map<string, Payslip[]>();
+    const slipsByPeriod = new Map<string, Payslip[]>(), notifyItems: Array<{ userId: string; slip: Payslip; periodName: string }> = [];
     for (const item of toPay) {
       const freshSlip = updatedSlips.find((u) => u.id === item.slip.id) ?? ctx.db.payslips.get(item.slip.id) ?? item.slip;
       slipsByPeriod.set(item.periodId, [...(slipsByPeriod.get(item.periodId) ?? []), freshSlip]);
       const empUser = item.emp ? findLinkedUserForEmployee(item.emp, ctx) : undefined;
       if (empUser) {
         paidUserIds.push(empUser.id);
-        if (empUser.id !== actor.id) {
-          ctx.realtime()?.toUser(empUser.id, SocketEvents.NOTIFICATION, { kind: 'PAYROLL_PAID', entityId: item.slip.id, code: item.slip.payslip_code, title: `Đã chuyển khoản lương kỳ ${item.periodName}` });
-        }
+        if (empUser.id !== actor.id) notifyItems.push({ userId: empUser.id, slip: item.slip, periodName: item.periodName });
       }
     }
     for (const [pid, periodSlips] of slipsByPeriod.entries()) {
       const p = ctx.db.payPeriods.get(pid);
       if (p) queuePayslipPublishedEmails(ctx, p, periodSlips, { actorEmail: actor.email, isPaid: true });
     }
-    await runBackgroundSideEffect(() => ensureSyncedNotifications(ctx));
+    await ensureSyncedNotifications(ctx).catch(() => undefined);
+    for (const { userId, slip, periodName } of notifyItems) {
+      const paidTitle = `Đã chuyển khoản lương kỳ ${periodName}`;
+      const paidBody = `Kế toán đã xác nhận chi trả lương thực lĩnh ${Number(slip.net_vnd || 0).toLocaleString('vi-VN')}đ cho kỳ ${periodName}.`;
+      ctx.realtime()?.toTargets({ userIds: [userId], excludeUserId: actor.id }, SocketEvents.NOTIFICATION, {
+        kind: 'PAYROLL_PAID', entityId: slip.id, code: slip.payslip_code, title: paidTitle, body: paidBody, link: '/nv/phieu-luong', actorId: actor.id,
+      });
+    }
   }
 
   for (const pid of touchedPeriods) {

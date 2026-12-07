@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { Avatar, Button, Flex, Image, message, Popconfirm, Spin, Tooltip } from 'antd';
+import { App, Avatar, Button, Flex, Image, Popconfirm, Spin, Tooltip } from 'antd';
 import { CameraOutlined, DeleteOutlined, EyeOutlined, LoadingOutlined, UserOutlined } from '@ant-design/icons';
 import { compressAvatarFile } from '../../lib/avatar-compressor';
 import { api } from '../../lib/api';
@@ -27,6 +27,7 @@ export function AvatarUploader({
   size = 80,
   disabled = false,
 }: AvatarUploaderProps) {
+  const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<string | null>(value ?? null);
   const [previewVisible, setPreviewVisible] = useState(false);

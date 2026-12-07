@@ -164,7 +164,8 @@ export function resolveWorkCollectorStores(ctx: AppContext, from: string, to: st
     const ym = mk.replace('_', '-');
     return from <= `${ym}-31` && to >= `${ym}-01`;
   });
-  const months = Array.from(new Set(['', mFrom, mTo, ...overlapReg]));
+  const uncoveredMonth = reg.length === 0 || ctx.db.partitionMonth === '' || !reg.some((r) => r.monthKey === mFrom) || !reg.some((r) => r.monthKey === mTo);
+  const months = Array.from(new Set([...(uncoveredMonth ? [''] : []), mFrom, mTo, ...overlapReg]));
   const lookupMonths = Array.from(new Set([mFrom, mTo, ...overlapReg, '']));
   const collectTable = <T extends BaseRecord>(table: MonthlyTableName, fallback: readonly T[], includeDeleted = false): T[] => {
     const map = new Map<string, T>();

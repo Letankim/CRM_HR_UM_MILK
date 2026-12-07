@@ -94,6 +94,8 @@ export async function getPartitionStore<T extends BaseRecord>(db: Database, tabl
   if (!cache) {
     cache = new Map();
     partitionStoreCache.set(db, cache);
+    const ref = cache;
+    db.registerFlusher?.(async () => { await Promise.all(Array.from(ref.values()).map((s) => s.flushPending())); });
   }
   const existing = cache.get(cacheKey);
   if (existing) return existing as unknown as TableStore<T>;

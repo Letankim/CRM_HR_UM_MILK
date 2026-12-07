@@ -17,6 +17,7 @@ import { buildNotifVisibilityLookup, escapeNotifHtml, isNotificationVisibleToUse
 
 function resolveNotificationLinkForRole(n: NotificationRow, role: Role): string {
   const isEmp = isEmployeeRole(role), raw = (n.link || '').replace('/nv/cong-cua-toi', '/nv/cong');
+  if (n.entity_type === 'POLICIES') return isEmp ? '/nv/ban-tin' : '/admin/integrations?section=governance';
   if (n.entity_type === 'ANNOUNCEMENTS') return resolveRolePortalPath(role, 'comms');
   if (n.entity_type === 'ATT_ADJ_USER') return resolveRolePortalPath(role, 'attendance');
   if (n.entity_type === 'LEAVE_USER' || n.entity_type === 'EMG_USER') return resolveRolePortalPath(role, 'leave');
@@ -37,6 +38,7 @@ function resolveNotificationLinkForRole(n: NotificationRow, role: Role): string 
   if (raw.startsWith('/nv/cong') || raw.startsWith('/nv/lich') || raw.startsWith('/nv/nghi-phep') || raw.startsWith('/nv/doi-ca') || raw.startsWith('/nv/diem-danh')) {
     return role === 'MKT' ? '/dashboard' : '/admin/my-attendance';
   }
+  if (raw === '/nv/attendance') return isEmp ? '/nv/cong' : '/admin/schedules?section=attendance';
   if (raw === '/nv/ho-tro') return '/admin/tickets';
   if (raw === '/nv/ban-tin') return resolveRolePortalPath(role, 'comms');
   if (raw === '/nv/thong-bao') return '/admin/notifications';
@@ -44,7 +46,7 @@ function resolveNotificationLinkForRole(n: NotificationRow, role: Role): string 
   return raw || '/admin/notifications';
 }
 
-export const NOTIFICATION_CATEGORY_LABELS: Record<string, string> = { ANNOUNCEMENT: 'Bản tin truyền thông nội bộ', WORKFLOW: 'Lịch ca, Nghỉ phép & Đổi ca', ATTENDANCE: 'Điểm danh GPS & Bổ sung công', PAYROLL: 'Kỳ lương & Phiếu lương', HR: 'Nhân sự, Tuyển dụng & Đào tạo', SYSTEM: 'Hệ thống & Tài khoản', ACCOUNT: 'Hệ thống & Tài khoản' };
+export const NOTIFICATION_CATEGORY_LABELS: Record<string, string> = { ANNOUNCEMENT: 'Bản tin truyền thông nội bộ', WORKFLOW: 'Lịch ca, Nghỉ phép & Đổi ca', ATTENDANCE: 'Điểm danh GPS & Bổ sung công', PAYROLL: 'Kỳ lương & Phiếu lương', HR: 'Nhân sự, Tuyển dụng & Đào tạo', SYSTEM: 'Hệ thống & Tài khoản', ACCOUNT: 'Hệ thống & Tài khoản', URGENT: 'Khẩn cấp' };
 export const NOTIFICATION_SEVERITY_LABELS: Record<string, string> = { INFO: 'Thông thường', WARNING: 'Quan trọng', CRITICAL: 'Khẩn cấp' };
 
 function parseReadMap(raw: string): Record<string, string> {
@@ -128,19 +130,29 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
   });
 
   app.post('/api/notifications', { preHandler: requirePermission('notification.send', 'comms.manage') }, async (request, reply) => {
-    const body = zCreateNotificationBody.parse(request.body), actorId = request.auth!.user.id;
+    const body = zCreateNotificationBody.parse(request.body), actor = request.auth!.user, actorId = actor.id, scope = request.auth!.branchScope;
+    const isScopedManager = scope !== 'ALL';
+    if (isScopedManager && body.target_scope === 'ALL') throw Errors.forbidden('Quản lý chi nhánh không được phép gửi thông báo toàn chuỗi');
     const pickedUsers = body.recipient_user_ids.length ? body.recipient_user_ids : (body.recipient_user_id && body.recipient_user_id !== 'ALL' ? [body.recipient_user_id] : []);
     const pickedRoles = (body.recipient_roles.length ? body.recipient_roles : (body.recipient_role && body.recipient_role !== 'ALL' ? [body.recipient_role] : [])).filter((r) => ROLES.includes(r as Role));
     if (body.target_scope === 'USER' && !pickedUsers.length) throw Errors.badRequest('Vui lòng chọn ít nhất 1 cá nhân nhận thông báo');
     if (body.target_scope === 'ROLE' && !pickedRoles.length) throw Errors.badRequest('Vui lòng chọn ít nhất 1 nhóm nhân sự nhận thông báo');
+    if (isScopedManager && body.target_scope === 'USER') {
+      const hasOutBranch = pickedUsers.some((uid) => {
+        const u = ctx.db.users.get(uid);
+        return !u || !splitNotifCsv(u.branch_scope).some((b) => scope.includes(b));
+      });
+      if (hasOutBranch) throw Errors.forbidden('Không thể gửi thông báo tới nhân sự thuộc chi nhánh khác');
+    }
+    const targetBranch = isScopedManager ? scope.join(',') : 'ALL';
     const recipientUserId = body.target_scope === 'USER' ? pickedUsers.join(',') : body.target_scope === 'ALL' ? 'ALL' : '';
     const recipientRole = body.target_scope === 'ROLE' ? pickedRoles.join(',') : body.target_scope === 'ALL' ? 'ALL' : '';
-    const created = await ctx.db.notifications.insert({ recipient_user_id: recipientUserId, recipient_role: recipientRole, branch_id: 'ALL', category: body.category, title: body.title, body: body.body, link: body.link || '/dashboard', severity: body.severity, read_at: '', entity_type: 'MANUAL', entity_id: '' }, actorId);
-    const payload = { kind: 'ANNOUNCEMENT', id: created.id, code: 'NTF', title: created.title, summary: created.body, priority: created.severity === 'CRITICAL' ? 'URGENT' : 'NORMAL' };
+    const created = await ctx.db.notifications.insert({ recipient_user_id: recipientUserId, recipient_role: recipientRole, branch_id: targetBranch, category: body.category, title: body.title, body: body.body, link: body.link || '/dashboard', severity: body.severity, read_at: '', entity_type: 'MANUAL', entity_id: '' }, actorId);
+    const payload = { kind: 'ANNOUNCEMENT', id: created.id, code: 'NTF', branchId: targetBranch, title: created.title, summary: created.body, priority: created.severity === 'CRITICAL' ? 'URGENT' : 'NORMAL', actorId };
     if (body.target_scope === 'USER') ctx.realtime()?.toTargets({ userIds: pickedUsers, excludeUserId: actorId }, SocketEvents.NOTIFICATION, payload);
-    else if (body.target_scope === 'ROLE') ctx.realtime()?.toTargets({ roles: pickedRoles as Role[], excludeUserId: actorId }, SocketEvents.NOTIFICATION, payload);
-    else ctx.realtime()?.toTargets({ roles: [...ROLES], excludeUserId: actorId }, SocketEvents.NOTIFICATION, payload);
-    const mailUsers = ctx.db.users.filter((u) => u.status === 'ACTIVE' && u.id !== actorId && (body.target_scope === 'ALL' || (body.target_scope === 'USER' && pickedUsers.includes(u.id)) || (body.target_scope === 'ROLE' && pickedRoles.includes(u.role))));
+    else if (body.target_scope === 'ROLE') ctx.realtime()?.toTargets({ branchId: targetBranch, roles: pickedRoles as Role[], excludeUserId: actorId }, SocketEvents.NOTIFICATION, payload);
+    else ctx.realtime()?.toTargets({ branchId: targetBranch, roles: [...ROLES], excludeUserId: actorId }, SocketEvents.NOTIFICATION, payload);
+    const mailUsers = ctx.db.users.filter((u) => u.status === 'ACTIVE' && u.id !== actorId && (!isScopedManager || splitNotifCsv(u.branch_scope).some((b) => scope.includes(b))) && (body.target_scope === 'ALL' || (body.target_scope === 'USER' && pickedUsers.includes(u.id)) || (body.target_scope === 'ROLE' && pickedRoles.includes(u.role))));
     const seenEmails = new Set<string>(), origin = webOrigin(ctx);
     mailUsers.forEach((u) => {
       const to = resolveUserPersonalRealEmail(ctx, u);
@@ -152,21 +164,29 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     return reply.code(201), sendSuccess(request, 'Đã gửi thông báo thành công', created);
   });
   const handleMarkRead = async (request: FastifyRequest) => {
-    const { id } = request.params as { id: string }, user = request.auth!.user, userId = user.id, notif = ctx.db.notifications.get(id);
-    if (!notif) throw Errors.notFound('Thông báo', id);
-    if (!isNotificationVisibleToUser(ctx, notif, user, request.auth!.branchScope)) {
-      throw Errors.forbidden('Bạn không có quyền truy cập thông báo này');
+    const { id } = request.params as { id: string }, user = request.auth!.user, userId = user.id;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const notif = ctx.db.notifications.get(id);
+      if (!notif) throw Errors.notFound('Thông báo', id);
+      if (!isNotificationVisibleToUser(ctx, notif, user, request.auth!.branchScope)) throw Errors.forbidden('Bạn không có quyền truy cập thông báo này');
+      const map = parseReadMap(notif.read_at); if (!map[userId]) map[userId] = nowIso();
+      try {
+        const updated = await ctx.db.notifications.update(id, notif.version, { read_at: JSON.stringify(map) }, userId);
+        return sendSuccess(request, 'Đã đánh dấu đã đọc thông báo', { ...updated, read_at: map[userId] });
+      } catch (err) {
+        if (attempt === 0 && (err as { code?: string; statusCode?: number })?.statusCode === 409) continue;
+        throw err;
+      }
     }
-    const map = parseReadMap(notif.read_at); if (!map[userId]) map[userId] = nowIso();
-    const updated = await ctx.db.notifications.update(id, notif.version, { read_at: JSON.stringify(map) }, userId);
-    return sendSuccess(request, 'Đã đánh dấu đã đọc thông báo', { ...updated, read_at: map[userId] });
   };
   app.patch('/api/notifications/:id/read', { preHandler: requireAuth() }, handleMarkRead);
   app.post('/api/notifications/:id/read', { preHandler: requireAuth() }, handleMarkRead);
   app.post('/api/notifications/mark-all-read', { preHandler: requireAuth() }, async (request) => {
     const body = zBulkIdsBody.parse(request.body ?? {}), user = request.auth!.user, now = nowIso();
-    const lookup = buildNotifVisibilityLookup(ctx, user);
-    const targets = ctx.db.notifications.all().filter((n) => !getUserReadAt(n.read_at, user.id) && (!body.ids?.length || body.ids.includes(n.id)) && isNotificationVisibleToUser(ctx, n, user, request.auth!.branchScope, lookup));
+    const lookup = buildNotifVisibilityLookup(ctx, user), allVisible = ctx.db.notifications.all().filter((n) => isNotificationVisibleToUser(ctx, n, user, request.auth!.branchScope, lookup));
+    const dedupKeyOf = (n: NotificationRow) => (n.entity_type && n.entity_id ? `ent:${n.entity_type}:${n.entity_id}` : `txt:${n.category}:${n.title}:${n.body}`);
+    const pickedDedupKeys = body.ids?.length ? new Set(allVisible.filter((n) => body.ids!.includes(n.id)).map(dedupKeyOf)) : null;
+    const targets = allVisible.filter((n) => !getUserReadAt(n.read_at, user.id) && (!body.ids?.length || body.ids.includes(n.id) || pickedDedupKeys!.has(dedupKeyOf(n))));
     if (targets.length > 0) {
       const patches = targets.map((n) => { const map = parseReadMap(n.read_at); map[user.id] = now; return { id: n.id, expectedVersion: n.version, patch: { read_at: JSON.stringify(map) } }; });
       await ctx.db.notifications.batchUpdate(patches, user.id);
@@ -174,10 +194,11 @@ export async function notificationRoutes(app: FastifyInstance, ctx: AppContext) 
     return sendSuccess(request, `Đã đánh dấu đã đọc ${targets.length} thông báo`, { updatedCount: targets.length });
   });
   app.delete('/api/notifications/:id', { preHandler: requireAuth() }, async (request) => {
-    const { id } = request.params as { id: string }, notif = ctx.db.notifications.get(id), actor = request.auth!.user, perms = request.auth!.permissions;
+    const { id } = request.params as { id: string }, notif = ctx.db.notifications.get(id), actor = request.auth!.user, perms = request.auth!.permissions, scope = request.auth!.branchScope;
     if (!notif) throw Errors.notFound('Thông báo', id);
-    const isPersonalOwner = notif.recipient_user_id === actor.id || notif.created_by === actor.id;
-    const canDeleteAny = actor.role === 'ADMIN' || perms.has('comms.manage') || perms.has('notification.send');
+    const isPersonalOwner = splitNotifCsv(notif.recipient_user_id).includes(actor.id) || notif.created_by === actor.id;
+    const inOwnBranch = scope === 'ALL' || (notif.branch_id !== 'ALL' && Boolean(notif.branch_id) && splitNotifCsv(notif.branch_id).every((b) => scope.includes(b)));
+    const canDeleteAny = (actor.role === 'ADMIN' || perms.has('comms.manage') || perms.has('notification.send')) && inOwnBranch;
     if (!canDeleteAny && !isPersonalOwner) throw Errors.forbidden('Bạn không có quyền xóa thông báo chung của hệ thống');
     await ctx.db.notifications.softDelete(id, notif.version, actor.id);
     return sendSuccess(request, 'Đã xóa thông báo thành công', { id });

@@ -79,7 +79,7 @@ export async function completeEmergencyLeaveSideEffects(
   }
   await ctx.db.notifications.insert({
     recipient_user_id: '',
-    recipient_role: 'STORE,HR',
+    recipient_role: emp.staff_group === 'BACKOFFICE' ? 'HR' : 'STORE,HR',
     branch_id: emp.branch_id || 'ALL',
     category: 'URGENT',
     title: `[KHẨN CẤP] Đơn xin nghỉ đột xuất: ${emp.full_name} (${emp.employee_code}) ngày ${vi(created.leave_date)}`,

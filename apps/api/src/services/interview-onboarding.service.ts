@@ -8,6 +8,7 @@ import type { AppContext } from '../context.js';
 import { DEMO_PIN } from '../data/memory-seed.js';
 import { dayjs, nowIso } from '../lib/time.js';
 import { resolveStaffGroupLabel } from '../routes/employee-mapper.js';
+import { queueEmployeeOnboardedEmail } from './account-email-dispatcher.js';
 import { scoreCandidateForm14, type ParsedCandidateFormRow } from './candidate-form-scorer.js';
 
 export interface OnboardingResult {
@@ -210,6 +211,7 @@ export async function autoOnboardPassedCandidate(ctx: AppContext, params: { cand
     probation_hours_completed: 0, test_score_percent: 0, evaluation_summary: interview.comment || 'Đạt phỏng vấn Rubric 13 điểm', approved_by: actorId,
   }, actorId);
 
+  queueEmployeeOnboardedEmail(ctx, empRecord, ctx.db.users.get(actorId)?.email, tempPin);
   return { alreadyOnboarded: false, employee_id: empRecord.id, employee_code: employeeCode, user_id: userRecord.id, username: userRecord.username, user_status: 'ACTIVE', temporary_pin: tempPin, probation_cycle_days: SYSTEM_CONFIG.defaults.probationCycleDays, probation_work_days: SYSTEM_CONFIG.defaults.probationWorkDays, probation_off_days: SYSTEM_CONFIG.defaults.probationOffDays, probation_start: probationStart, probation_end: probationEnd };
   } finally { onboardingInFlight.delete(params.candidate.id); }
 }

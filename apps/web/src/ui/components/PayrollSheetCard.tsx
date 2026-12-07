@@ -111,7 +111,7 @@ export function PayrollSheetCard({ period, onOpenPayslip }: { period: PayPeriodR
         </Flex>
       </div>
       <SelectableTable<PayrollSnapshotItem>
-        size="small" rowKey="id" loading={snapshotsQ.isLoading || snapshotsQ.isFetching} dataSource={rows} onRowClick={onOpenPayslip}
+        size="small" rowKey="id" loading={snapshotsQ.isLoading || (snapshotsQ.isFetching && !snapshotsQ.data)} dataSource={rows} onRowClick={onOpenPayslip}
         bulkActions={(_sel, clear) => [
           { key: 'pdf-zip', label: 'Xuất phiếu lương', type: 'primary', icon: <FileZipOutlined />, loading: exportZipMut.isPending, onClick: (items) => exportZipMut.mutate(items.map((r) => r.id)) },
           ...(canPay && period.status === 'PUBLISHED'

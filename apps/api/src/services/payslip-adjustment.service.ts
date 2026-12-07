@@ -1,18 +1,17 @@
-import type { PayPeriod, Payslip, PayrollSnapshot, PayslipRevision } from '@umbm/shared';
+import { SYSTEM_CONFIG, type PayPeriod, type Payslip, type PayrollSnapshot, type PayslipRevision } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
-import { nowIso } from '../lib/time.js';
+import { nowIso, vnNow } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { findLinkedUserForEmployee } from '../routes/employee-mapper.js';
+import { resolveFinanceMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { queuePayslipPublishedEmails } from './action-email-dispatcher.js';
+import { isSyntheticDemoEmail } from './email.service.js';
 import { ensureSyncedNotifications } from './notification-sync.service.js';
 import { mapSnapshot, recalculatePeriodSnapshots } from './payroll-snapshot.service.js';
 import { buildPayslipPayload, mapPayslip } from './payslip.service.js';
 
-async function executeApprovedPayslipRevisionSaga(
-  ctx: AppContext,
-  params: { period: PayPeriod; snap: PayrollSnapshot; activeSlip: Payslip; nextRevision: number; deltaVnd: number; afterNet: number; reason: string; fieldChanged: string; existingRev?: PayslipRevision; actorId: string; actorEmail?: string },
-): Promise<Payslip> {
+async function executeApprovedPayslipRevisionSaga(ctx: AppContext, params: { period: PayPeriod; snap: PayrollSnapshot; activeSlip: Payslip; nextRevision: number; deltaVnd: number; afterNet: number; reason: string; fieldChanged: string; existingRev?: PayslipRevision; actorId: string; actorEmail?: string }): Promise<Payslip> {
   const { period, snap, activeSlip, nextRevision, deltaVnd, afterNet, reason, fieldChanged, existingRev, actorId, actorEmail } = params;
   const result = await ctx.reconciliation.executeSaga({
     sagaKey: `payslip-revision-${activeSlip.id}-r${nextRevision}-${Date.now()}`,
@@ -146,25 +145,25 @@ export async function applyPayslipAdjustment(
 
   if (actorRole && actorRole !== 'ADMIN') {
     const revRecord = pendingRev
-      ? await ctx.db.payslipRevisions.update(pendingRev.id, pendingRev.version, {
-          payslip_id: activeSlip.id, reason: body.reason, delta_vnd: body.delta_vnd, created_reason_by: actorId,
-          before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: after, status: 'PENDING', approved_by: '', approved_at: '',
-        }, actorId)
-      : await ctx.db.payslipRevisions.insert({
-          payslip_id: activeSlip.id, revision: nextRevision, reason: body.reason, delta_vnd: body.delta_vnd, created_reason_by: actorId,
-          period_id: activeSlip.period_id, employee_id: activeSlip.employee_id, field_changed: body.field_changed,
-          before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: after, details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code }),
-          status: 'PENDING', approved_by: '', approved_at: '',
-        }, actorId);
+      ? await ctx.db.payslipRevisions.update(pendingRev.id, pendingRev.version, { payslip_id: activeSlip.id, reason: body.reason, delta_vnd: body.delta_vnd, created_reason_by: actorId, before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: after, status: 'PENDING', approved_by: '', approved_at: '' }, actorId)
+      : await ctx.db.payslipRevisions.insert({ payslip_id: activeSlip.id, revision: nextRevision, reason: body.reason, delta_vnd: body.delta_vnd, created_reason_by: actorId, period_id: activeSlip.period_id, employee_id: activeSlip.employee_id, field_changed: body.field_changed, before_amount_vnd: activeSlip.net_vnd, after_amount_vnd: after, details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code }), status: 'PENDING', approved_by: '', approved_at: '' }, actorId);
     const deltaText = `${body.delta_vnd >= 0 ? '+' : ''}${body.delta_vnd.toLocaleString('vi-VN')}đ`;
-    await ctx.db.notifications.insert({
-      recipient_user_id: '', recipient_role: 'ADMIN', branch_id: snap.branch_id || 'ALL', category: 'PAYROLL', severity: 'WARNING',
-      title: `Trình duyệt điều chỉnh phiếu lương: ${snap.full_name} (${snap.employee_code})`,
-      body: `Kế toán đề xuất điều chỉnh ${deltaText} trên phiếu lương ${activeSlip.payslip_code} (${period.name}) — Thực lĩnh dự kiến: ${after.toLocaleString('vi-VN')}đ. Lý do: ${body.reason}.`,
-      link: '/admin/payroll', entity_type: 'PAYSLIP_REVISION_PENDING', entity_id: revRecord.id, read_at: '',
-    }, actorId);
-    ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE'] }, SocketEvents.PAYROLL_UPDATED, { periodId: period.id, payslipId: activeSlip.id, action: 'REVISION_PENDING' });
-    ctx.realtime()?.toTargets({ roles: ['ADMIN'] }, SocketEvents.NOTIFICATION, { kind: 'PAYROLL_REVISION_PENDING', entityId: revRecord.id, title: `Trình duyệt điều chỉnh phiếu lương ${snap.full_name} (${deltaText})` });
+    const title = `Trình duyệt điều chỉnh phiếu lương: ${snap.full_name} (${snap.employee_code})`;
+    const notifBody = `Kế toán đề xuất điều chỉnh ${deltaText} trên phiếu lương ${activeSlip.payslip_code} (${period.name}) — Thực lĩnh dự kiến: ${after.toLocaleString('vi-VN')}đ. Lý do: ${body.reason}.`;
+    const notif = await ctx.db.notifications.insert({ recipient_user_id: '', recipient_role: 'ADMIN', branch_id: snap.branch_id || 'ALL', category: 'PAYROLL', severity: 'WARNING', title, body: notifBody, link: '/admin/payroll', entity_type: 'PAYSLIP_REVISION_PENDING', entity_id: revRecord.id, read_at: '' }, actorId);
+    const actorMail = actorEmail || (ctx.db.users.get(actorId) ? resolveUserPersonalRealEmail(ctx, ctx.db.users.get(actorId)!) : '');
+    const adminMails = new Set<string>();
+    for (const u of ctx.db.users.filter((x) => x.role === 'ADMIN' && x.status === 'ACTIVE' && x.id !== actorId)) {
+      const to = resolveUserPersonalRealEmail(ctx, u);
+      if (to && to !== actorMail && !adminMails.has(to)) { adminMails.add(to); ctx.email.enqueue({ to, template: 'PAYSLIP_PUBLISHED', recipientName: u.display_name || u.username, referenceCode: `REV-${activeSlip.payslip_code}`, subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`, summary: notifBody, metadata: [{ label: 'Phiếu lương & Kỳ', value: `${activeSlip.payslip_code} · ${period.name}` }, { label: 'Số tiền điều chỉnh', value: deltaText }, { label: 'Lý do', value: body.reason }], actionLabel: 'Mở Bảng lương & Duyệt điều chỉnh', actionUrl: `${webOrigin(ctx)}/admin/payroll` }, { dedupeKey: `rev_prop:${revRecord.id}:r${nextRevision}:${to}` }); }
+    }
+    if (adminMails.size === 0 && ctx.env.EMAIL_FROM_ADDRESS && !isSyntheticDemoEmail(ctx.env.EMAIL_FROM_ADDRESS)) {
+      const fb = ctx.env.EMAIL_FROM_ADDRESS.trim().toLowerCase();
+      if (fb !== actorMail) { adminMails.add(fb); ctx.email.enqueue({ to: fb, template: 'PAYSLIP_PUBLISHED', recipientName: 'Ban Quản trị', referenceCode: `REV-${activeSlip.payslip_code}`, subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`, summary: notifBody, metadata: [{ label: 'Phiếu lương & Kỳ', value: `${activeSlip.payslip_code} · ${period.name}` }, { label: 'Số tiền điều chỉnh', value: deltaText }], actionLabel: 'Mở Bảng lương & Duyệt điều chỉnh', actionUrl: `${webOrigin(ctx)}/admin/payroll` }, { dedupeKey: `rev_prop:${revRecord.id}:r${nextRevision}:${fb}` }); }
+    }
+    if (adminMails.size > 0) void ctx.email.processQueueBatch(Math.min(4, adminMails.size));
+    ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE'], excludeUserId: actorId }, SocketEvents.PAYROLL_UPDATED, { periodId: period.id, payslipId: activeSlip.id, action: 'REVISION_PENDING' });
+    ctx.realtime()?.toTargets({ roles: ['ADMIN'], excludeUserId: actorId }, SocketEvents.NOTIFICATION, { id: notif.id, kind: 'PAYROLL_REVISION_PENDING', entityId: revRecord.id, title, body: notifBody, link: '/admin/payroll', actorId });
     return {
       entity: 'PAYSLIP_REVISIONS' as const, entityId: revRecord.id,
       before: { payslip_code: activeSlip.payslip_code, net_vnd: activeSlip.net_vnd },
@@ -178,9 +177,22 @@ export async function applyPayslipAdjustment(
   return { entity: 'PAYSLIPS' as const, entityId: result.id, before: { payslip_code: activeSlip.payslip_code, net_vnd: activeSlip.net_vnd }, after: { payslip_code: result.payslip_code, net_vnd: result.net_vnd, reason: body.reason }, message: `Đã tạo và phê duyệt phiếu lương điều chỉnh lần ${nextRevision}`, data: mapPayslip(result, ctx) };
 }
 
-export async function decidePayslipRevision(
-  ctx: AppContext, targetId: string, body: { action: 'APPROVE' | 'REJECT'; note?: string }, actor: { id: string; role: string; email?: string },
-) {
+async function notifyFinanceRevisionDecision(ctx: AppContext, params: { rev: PayslipRevision; period: PayPeriod; snap: PayrollSnapshot; slip: Payslip; approved: boolean; note?: string; actor: { id: string; email?: string } }) {
+  const { rev, period, snap, slip, approved, note, actor } = params;
+  const deltaText = `${rev.delta_vnd >= 0 ? '+' : ''}${rev.delta_vnd.toLocaleString('vi-VN')}đ`;
+  const title = `Ban Quản trị đã ${approved ? 'phê duyệt' : 'từ chối'} điều chỉnh phiếu lương: ${snap.full_name} (${snap.employee_code})`;
+  const body = `Đề xuất điều chỉnh ${deltaText} trên phiếu lương ${slip.payslip_code} (${period.name}) đã ${approved ? 'được phê duyệt' : 'bị từ chối'}${note ? ` — Ghi chú: ${note}` : ''}.`;
+  const notif = await ctx.db.notifications.insert({ recipient_user_id: '', recipient_role: 'FINANCE', branch_id: snap.branch_id || 'ALL', category: 'PAYROLL', severity: approved ? 'INFO' : 'WARNING', title, body, link: '/admin/payroll', entity_type: 'PAYSLIP_REVISION_DECIDED', entity_id: `${rev.id}_${approved ? 'APPROVED' : 'REJECTED'}`, read_at: '' }, actor.id);
+  ctx.realtime()?.toTargets({ roles: ['FINANCE'], ...(rev.created_reason_by && rev.created_reason_by !== actor.id ? { userIds: [rev.created_reason_by] } : {}), excludeUserId: actor.id }, SocketEvents.NOTIFICATION, { id: notif.id, kind: 'PAYSLIP_REVISION_DECIDED', entityId: rev.id, title, body, link: '/admin/payroll', actorId: actor.id });
+  const actorUser = ctx.db.users.get(actor.id), actorMail = actor.email || (actorUser ? resolveUserPersonalRealEmail(ctx, actorUser) : '');
+  const finMail = resolveFinanceMailbox(ctx);
+  if (finMail && finMail !== actorMail) {
+    ctx.email.enqueue({ to: finMail, template: 'PAYSLIP_PUBLISHED', recipientName: 'Bộ phận Kế toán', referenceCode: `REV-${slip.payslip_code}-${approved ? 'OK' : 'NO'}`, subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`, summary: body, metadata: [{ label: 'Phiếu lương & Kỳ', value: `${slip.payslip_code} · ${period.name}` }, { label: 'Điều chỉnh', value: deltaText }, { label: 'Thời gian duyệt', value: vnNow().format('HH:mm DD/MM/YYYY') }], actionLabel: 'Mở Bảng lương & Phiếu lương', actionUrl: `${webOrigin(ctx)}/admin/payroll` }, { dedupeKey: `rev_dec:${rev.id}:${approved ? 'A' : 'R'}:${finMail}` });
+    void ctx.email.processQueueBatch(3);
+  }
+}
+
+export async function decidePayslipRevision(ctx: AppContext, targetId: string, body: { action: 'APPROVE' | 'REJECT'; note?: string }, actor: { id: string; role: string; email?: string }) {
   if (actor.role !== 'ADMIN') throw Errors.forbidden('Chỉ Ban Quản trị (ADMIN) mới có quyền phê duyệt hoặc từ chối điều chỉnh phiếu lương cá nhân');
   const rev = ctx.db.payslipRevisions.get(targetId) ?? ctx.db.payslipRevisions.find((r) => r.status === 'PENDING' && (r.payslip_id === targetId || r.employee_id === targetId));
   if (!rev) throw Errors.notFound('Không tìm thấy yêu cầu điều chỉnh phiếu lương chờ duyệt');
@@ -191,23 +203,16 @@ export async function decidePayslipRevision(
   if (!period || !snap || !activeSlip) throw Errors.notFound('Không tìm thấy dữ liệu phiếu lương gốc cần điều chỉnh');
 
   if (body.action === 'REJECT') {
-    const rejected = await ctx.db.payslipRevisions.update(rev.id, rev.version, {
-      status: 'REJECTED', approved_by: actor.id, approved_at: nowIso(),
-      details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code, reject_note: body.note || '' }),
-    }, actor.id);
+    const rejected = await ctx.db.payslipRevisions.update(rev.id, rev.version, { status: 'REJECTED', approved_by: actor.id, approved_at: nowIso(), details_json: JSON.stringify({ previous_payslip_code: activeSlip.payslip_code, reject_note: body.note || '' }) }, actor.id);
+    await notifyFinanceRevisionDecision(ctx, { rev: rejected, period, snap, slip: activeSlip, approved: false, note: body.note, actor });
     ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE'] }, SocketEvents.PAYROLL_UPDATED, { periodId: period.id, payslipId: activeSlip.id, action: 'REVISION_REJECTED' });
     return { entity: 'PAYSLIP_REVISIONS' as const, entityId: rejected.id, message: `Đã từ chối yêu cầu điều chỉnh phiếu lương của ${snap.full_name}`, data: mapSnapshot(snap, ctx) };
   }
 
   const after = activeSlip.net_vnd + rev.delta_vnd;
   if (after < 0) throw Errors.fieldValidation('delta_vnd', 'OUT_OF_RANGE', 'Số tiền điều chỉnh làm thực lĩnh âm', rev.delta_vnd);
-  const newSlip = await executeApprovedPayslipRevisionSaga(ctx, {
-    period, snap, activeSlip, nextRevision: rev.revision, deltaVnd: rev.delta_vnd, afterNet: after, reason: rev.reason, fieldChanged: rev.field_changed, existingRev: rev, actorId: actor.id, actorEmail: actor.email,
-  });
+  const newSlip = await executeApprovedPayslipRevisionSaga(ctx, { period, snap, activeSlip, nextRevision: rev.revision, deltaVnd: rev.delta_vnd, afterNet: after, reason: rev.reason, fieldChanged: rev.field_changed, existingRev: rev, actorId: actor.id, actorEmail: actor.email });
+  await notifyFinanceRevisionDecision(ctx, { rev, period, snap, slip: newSlip, approved: true, note: body.note, actor });
   const latestSnap = ctx.db.payrollSnapshots.get(snap.id) ?? snap;
-  return {
-    entity: 'PAYSLIPS' as const, entityId: newSlip.id,
-    message: `Ban Quản trị đã phê duyệt điều chỉnh phiếu lương lần #${rev.revision} cho ${snap.full_name} (${snap.employee_code})`,
-    data: { ...mapSnapshot(latestSnap, ctx), ...mapPayslip(newSlip, ctx), snapshotId: latestSnap.id },
-  };
+  return { entity: 'PAYSLIPS' as const, entityId: newSlip.id, message: `Ban Quản trị đã phê duyệt điều chỉnh phiếu lương lần #${rev.revision} cho ${snap.full_name} (${snap.employee_code})`, data: { ...mapSnapshot(latestSnap, ctx), ...mapPayslip(newSlip, ctx), snapshotId: latestSnap.id } };
 }

@@ -12,6 +12,7 @@ import { assertBranchAccess, auditContext, requirePermission } from '../plugins/
 import { webOrigin } from '../services/account-email-dispatcher.js';
 import { createRsvpToken, scoreCandidateForm14, sendZaloInterviewInvite, verifyRsvpToken } from '../services/candidate-form-scorer.js';
 import { autoOnboardPassedCandidate } from '../services/interview-onboarding.service.js';
+import { notifyInterviewRsvpResponse } from '../services/interview-schedule-helper.js';
 import { getRecruitmentFormSheetConfig, saveRecruitmentFormSheetConfig, syncRecruitmentFormFromGoogleSheet } from '../services/recruitment-form-sync.service.js';
 import { resolveStaffGroupLabel } from './employee-mapper.js';
 
@@ -206,11 +207,13 @@ export async function recruitmentRsvpRoutes(app: FastifyInstance, ctx: AppContex
     const cand = ctx.db.candidates.get(iv.candidate_id) ?? ctx.db.candidates.find((c) => c.candidate_code === iv.candidate_id);
     if (body.action === 'CONFIRM') {
       const updated = await ctx.db.interviews.update(iv.id, iv.version, { candidate_confirmed: true, reschedule_requested: false, status: 'CONFIRMED' }, 'candidate-rsvp');
+      await notifyInterviewRsvpResponse(ctx, { iv: updated, cand, action: 'CONFIRM' });
       return sendSuccess(request, 'Đã xác nhận tham gia buổi phỏng vấn thành công', updated);
     }
     const reason = body.reschedule_reason || body.reason || 'Ứng viên xin dời lịch phỏng vấn qua trang RSVP';
     const updated = await ctx.db.interviews.update(iv.id, iv.version, { candidate_confirmed: false, reschedule_requested: true, reschedule_reason: reason, status: 'RESCHEDULE_NEEDED' }, 'candidate-rsvp');
     if (cand && cand.status === 'INTERVIEW_SCHEDULED') await ctx.db.candidates.update(cand.id, cand.version, { status: 'CONTACTED' }, 'candidate-rsvp');
+    await notifyInterviewRsvpResponse(ctx, { iv: updated, cand, action: 'RESCHEDULE', reason });
     return sendSuccess(request, 'Đã ghi nhận yêu cầu xin dời lịch phỏng vấn. Phòng Nhân sự sẽ liên hệ sắp xếp lịch mới cho bạn.', updated);
   });
 }

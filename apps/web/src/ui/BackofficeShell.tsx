@@ -12,6 +12,7 @@ import { canAccessPath, isUnauthorized, loginPath, resolveLandingRoute, useLogou
 import { useRealtime } from '@/lib/realtime';
 import { AhrBrandLockup } from './components/AhrBrandLogo';
 import { ForcePinChangeModal } from './components/ForcePinChangeModal';
+import { RealtimeToastBridge } from './components/RealtimeToastBridge';
 import { SiderFooterHelpAndVersion } from './components/SiderFooterHelpAndVersion';
 import { TopHeaderBar } from './components/TopHeaderBar';
 import { BACKOFFICE_NAV } from './nav-config';
@@ -30,7 +31,7 @@ export function BackofficeShell({ children }: { children: ReactNode }) {
   const mntQ = useQuery({ queryKey: ['maintenance'], queryFn: () => api.get<{ enabled?: boolean; message?: string }[]>('/admin/maintenance'), enabled: !!data, retry: false });
   const activeMaint = mntQ.data?.[0]?.enabled ? mntQ.data[0] : null;
 
-  useRealtime('backoffice', !!data, data?.socketToken, data?.user.id);
+  useRealtime('backoffice', !!data && !data.user.mustChangePin, data?.socketToken, data?.user.id);
 
   useEffect(() => {
     if (isUnauthorized(error) || (!isLoading && !data)) {
@@ -47,7 +48,7 @@ export function BackofficeShell({ children }: { children: ReactNode }) {
     }
   }, [data, error, isLoading, pathname, router, searchParams]);
 
-  useEffect(() => setDrawerOpen(false), [pathname]);
+  useEffect(() => setDrawerOpen(false), [pathname, searchParams]);
 
   const isCompactSider = collapsed && !isMobile;
 
@@ -105,7 +106,7 @@ export function BackofficeShell({ children }: { children: ReactNode }) {
     return { group: 'Bàn làm việc', item: BACKOFFICE_NAV[0]!.items[0]! };
   }, [pathname, searchParams]);
 
-  if (isLoading || !data) {
+  if (isLoading || !data || isEmployeeRole(data.user.role) || !canAccessPath(data.user, pathname, searchParams.get('section'))) {
     return (
       <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center' }}>
         <Spin tip="Đang tải phiên làm việc..." size="large"><div style={{ width: 120, height: 48 }} /></Spin>
@@ -133,7 +134,6 @@ export function BackofficeShell({ children }: { children: ReactNode }) {
         defaultOpenKeys={BACKOFFICE_NAV.map((g) => g.key)}
         items={menuItems}
         selectedKeys={[activeNav.item.key]}
-        onClick={({ key }) => { if (key.startsWith('/')) router.push(key); }}
         style={{ borderInlineEnd: 'none' }}
       />
     </div>
@@ -143,6 +143,7 @@ export function BackofficeShell({ children }: { children: ReactNode }) {
 
   return (
     <Layout style={{ minHeight: '100dvh' }}>
+      <RealtimeToastBridge userId={data.user.id} portal="backoffice" enabled={!data.user.mustChangePin} />
       {!isMobile && (
         <Layout.Sider
           className="umbm-fixed-sider"

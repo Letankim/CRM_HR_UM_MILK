@@ -7,6 +7,7 @@ import { Suspense, useState } from 'react';
 import dayjs from 'dayjs';
 import { ROLE_OPTIONS } from '@umbm/shared';
 import { api, ApiClientError } from '@/lib/api';
+import { useCan } from '@/lib/auth';
 import { exportToExcel } from '@/lib/export-excel';
 import { AuditLogDetailDrawer, type AuditLogItem } from '@/ui/components/AuditLogDetailDrawer';
 import { DataTableCard } from '@/ui/components/DataTableCard';
@@ -43,6 +44,7 @@ function exportAuditExcel(rows: AuditLogItem[], view: 'ACTIVE' | 'ARCHIVED') {
 function AuditLogsView() {
   const qc = useQueryClient();
   const { message, modal } = App.useApp();
+  const canArchive = useCan()('system.config');
 
   const [view, setView] = useState<'ACTIVE' | 'ARCHIVED'>('ACTIVE');
   const [q, setQ] = useState('');
@@ -142,8 +144,8 @@ function AuditLogsView() {
         onExportExcel={() => exportAuditExcel(items, view)}
         onRefresh={handleManualRefresh}
         refreshing={manualRefreshing}
-        primaryActionLabel={view === 'ACTIVE' ? 'Lưu trữ & Làm trống' : 'Khôi phục tất cả'}
-        onPrimaryAction={handleArchiveAllActive}
+        primaryActionLabel={canArchive ? (view === 'ACTIVE' ? 'Lưu trữ & Làm trống' : 'Khôi phục tất cả') : undefined}
+        onPrimaryAction={canArchive ? handleArchiveAllActive : undefined}
       />
 
       <DataTableCard<AuditLogItem>
@@ -174,26 +176,28 @@ function AuditLogsView() {
             render: (_, r) => (
               <RowActionButtons
                 onViewDetail={() => setSelected(r)}
-                menuItems={[
+                menuItems={canArchive ? [
                   r.isArchived
                     ? { key: 'restore', icon: <RollbackOutlined />, label: 'Khôi phục về hiện hành', onClick: () => archiveMut.mutate({ mode: 'RESTORE', ids: [r.id] }) }
                     : { key: 'archive', icon: <FolderOpenOutlined />, label: 'Lưu trữ & Làm trống dòng này', onClick: () => archiveMut.mutate({ mode: 'SELECTED', ids: [r.id] }) },
-                ]}
+                ] : []}
               />
             ),
           },
         ]}
         dataSource={items}
         meta={query.data?.meta}
-        loading={query.isLoading || query.isFetching || manualRefreshing}
+        loading={query.isLoading || (query.isFetching && !query.data) || manualRefreshing}
         codeExtractor={(r) => dayjs(r.created_at).format('HH:mm:ss')}
         onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }}
         onRowClick={setSelected}
         emptyText={view === 'ARCHIVED' ? 'Kho lưu trữ hiện đang trống' : 'Danh sách nhật ký hiện hành đã được dọn trống'}
         bulkActions={[
-          view === 'ACTIVE'
-            ? { key: 'archive-sel', label: 'Lưu trữ & Làm trống đã chọn', icon: <FolderOpenOutlined />, type: 'primary', loading: archiveMut.isPending, eligibleFilter: (r) => !r.isArchived, onClick: async (rows, clear) => { await archiveMut.mutateAsync({ mode: 'SELECTED', ids: rows.map((x) => x.id) }); clear(); } }
-            : { key: 'restore-sel', label: 'Khôi phục đã chọn', icon: <RollbackOutlined />, type: 'primary', loading: archiveMut.isPending, eligibleFilter: (r) => Boolean(r.isArchived), onClick: async (rows, clear) => { await archiveMut.mutateAsync({ mode: 'RESTORE', ids: rows.map((x) => x.id) }); clear(); } },
+          ...(canArchive ? [
+            view === 'ACTIVE'
+              ? { key: 'archive-sel', label: 'Lưu trữ & Làm trống đã chọn', icon: <FolderOpenOutlined />, type: 'primary' as const, loading: archiveMut.isPending, eligibleFilter: (r: AuditLogItem) => !r.isArchived, onClick: async (rows: AuditLogItem[], clear: () => void) => { await archiveMut.mutateAsync({ mode: 'SELECTED', ids: rows.map((x) => x.id) }); clear(); } }
+              : { key: 'restore-sel', label: 'Khôi phục đã chọn', icon: <RollbackOutlined />, type: 'primary' as const, loading: archiveMut.isPending, eligibleFilter: (r: AuditLogItem) => Boolean(r.isArchived), onClick: async (rows: AuditLogItem[], clear: () => void) => { await archiveMut.mutateAsync({ mode: 'RESTORE', ids: rows.map((x) => x.id) }); clear(); } },
+          ] : []),
           { key: 'export-sel', label: 'Xuất Excel đã chọn', icon: <DownloadOutlined />, onClick: (rows) => exportAuditExcel(rows, view) },
         ]}
       />
@@ -201,7 +205,7 @@ function AuditLogsView() {
       <AuditLogDetailDrawer
         selected={selected}
         onClose={() => setSelected(null)}
-        onArchiveOrRestore={(item) => archiveMut.mutate({ mode: item.isArchived ? 'RESTORE' : 'SELECTED', ids: [item.id] })}
+        onArchiveOrRestore={canArchive ? (item) => archiveMut.mutate({ mode: item.isArchived ? 'RESTORE' : 'SELECTED', ids: [item.id] }) : undefined}
       />
     </>
   );

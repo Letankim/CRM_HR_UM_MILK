@@ -165,20 +165,20 @@ export async function syncAccountFromEmployee(ctx: AppContext, params: SyncAccou
   return targetUser.id;
 }
 
-const pendingRealtimeBatches = new Map<string, { count: number; branchId: string; userIds: Set<string>; firstMsg: string; actorId: string; timer: ReturnType<typeof setTimeout> }>();
+const pendingRealtimeBatches = new Map<string, { count: number; branchId: string; userIds: Set<string>; firstMsg: string; actorId: string; isTargetBoOrHr: boolean; timer: ReturnType<typeof setTimeout> }>();
 const BULK_KIND_LABELS: Record<string, (n: number) => string> = {
   ADJUSTMENT_DECIDED: (n) => `Đã xử lý hàng loạt ${n} phiếu bổ sung công`, ADJUSTMENT_STORE_CONFIRMED: (n) => `Cửa hàng đã xác nhận ${n} phiếu bổ sung công chờ HR duyệt`,
   ADJUSTMENT_CREATED: (n) => `Có ${n} phiếu bổ sung công mới vừa gửi chờ duyệt`, LEAVE_DECIDED: (n) => `Đã xử lý hàng loạt ${n} đơn xin nghỉ phép (OFF)`,
   LEAVE_CREATED: (n) => `Có ${n} đơn xin nghỉ phép (OFF) mới chờ duyệt`, SWAP_DECIDED: (n) => `Đã xử lý hàng loạt ${n} yêu cầu đổi ca`,
   SWAP_PEER_ACCEPTED: (n) => `Có ${n} yêu cầu nhường ca vượt 2 ca/ngày chờ HR duyệt`, SWAP_PEER_DECLINED: (n) => `Có ${n} yêu cầu đổi ca bị từ chối`, EMERGENCY_HANDLED: (n) => `Đã xử lý hàng loạt ${n} báo cáo nghỉ đột xuất`, SHIFT_APPROVED: (n) => `Đã duyệt và phát hành chính thức ${n} ca làm việc`,
 };
-const MGR_CREATE_KINDS = new Set(['ADJUSTMENT_CREATED', 'LEAVE_CREATED', 'SHIFT_REGISTERED', 'EMERGENCY_REPORTED']);
+const MGR_CREATE_KINDS = new Set(['ADJUSTMENT_CREATED', 'LEAVE_CREATED', 'SHIFT_REGISTERED', 'EMERGENCY_REPORTED', 'DISPATCH_CLAIMED', 'SUPPORT_CREATED']);
 
 export function emitScheduleRealtime(ctx: AppContext, event: string, opts: { branchId?: string; employeeIds?: (string | undefined)[]; kind?: string; message?: string; actorId?: string }): void {
-  const firstEmpId = (opts.employeeIds ?? []).find(Boolean) ?? '', resolvedBranchId = resolveEmployeeBranchId(ctx, firstEmpId, opts.branchId ?? '') || opts.branchId || '';
+  const firstEmpId = (opts.employeeIds ?? []).find(Boolean) ?? '', resolvedBranchId = opts.branchId || resolveEmployeeBranchId(ctx, firstEmpId, '') || '';
   const kind = opts.kind ?? 'SCHEDULE_SYNC', batchKey = `${event}:${kind}:${resolvedBranchId || 'ALL'}`;
   const existing = pendingRealtimeBatches.get(batchKey), userIds = existing?.userIds ?? new Set<string>();
-  let isTargetBoOrHr = false;
+  let isTargetBoOrHr = existing?.isTargetBoOrHr ?? false;
   for (const rawId of opts.employeeIds ?? []) {
     if (!rawId) continue;
     const emp = ctx.db.employees.get(rawId) ?? ctx.db.employees.find((e) => e.employee_code === rawId);
@@ -196,9 +196,9 @@ export function emitScheduleRealtime(ctx: AppContext, event: string, opts: { bra
     if (!rt) return;
     const message = count > 1 ? (BULK_KIND_LABELS[kind]?.(count) ?? firstMsg) : firstMsg;
     const actorRole = actorId ? ctx.db.users.get(actorId)?.role : undefined;
-    const skipStore = isTargetBoOrHr || actorRole === 'HR' || actorRole === 'ADMIN' || actorRole === 'FINANCE';
-    const alertRoles: Role[] = (kind === 'ADJUSTMENT_STORE_CONFIRMED' || kind === 'EMERGENCY_ESCALATED' || kind === 'SWAP_PEER_ACCEPTED') ? ['HR'] : MGR_CREATE_KINDS.has(kind) ? (skipStore ? ['HR'] : ['HR', 'STORE']) : [];
-    const alertUserIds = (MGR_CREATE_KINDS.has(kind) || kind === 'EMERGENCY_ESCALATED') ? [] : Array.from(userIds);
+    const skipStore = (isTargetBoOrHr && kind !== 'SUPPORT_CREATED' && kind !== 'DISPATCH_CLAIMED') || ['HR', 'ADMIN', 'FINANCE', 'MKT'].includes(actorRole ?? '');
+    const alertRoles: Role[] = (kind === 'ADJUSTMENT_STORE_CONFIRMED' || kind === 'EMERGENCY_ESCALATED' || kind === 'SWAP_PEER_ACCEPTED') ? ['HR'] : kind === 'DISPATCH_CREATED' ? ['CHINH_THUC'] : (kind === 'DISPATCH_CLAIMED' || kind === 'SUPPORT_CREATED') ? ['HR', 'STORE'] : MGR_CREATE_KINDS.has(kind) ? (skipStore ? ['HR'] : ['HR', 'STORE']) : [];
+    const alertUserIds = (MGR_CREATE_KINDS.has(kind) || kind === 'EMERGENCY_ESCALATED' || kind === 'DISPATCH_CREATED') && kind !== 'SUPPORT_CREATED' ? [] : Array.from(userIds);
     if (message && (alertRoles.length > 0 || alertUserIds.length > 0)) {
       rt.toTargets({ branchId, roles: alertRoles, userIds: alertUserIds, excludeUserId: actorId }, event, { kind, branchId, message, actorId });
       rt.toTargets({ branchId, roles: alertRoles, userIds: alertUserIds, excludeUserId: actorId }, 'notification:new', { kind, branchId, title: message, actorId });
@@ -207,5 +207,5 @@ export function emitScheduleRealtime(ctx: AppContext, event: string, opts: { bra
     rt.toTargets({ branchId, roles: silentRoles, userIds: message ? [] : Array.from(userIds) }, event, { kind, branchId, message: '', actorId });
   }, 120);
   if (typeof timer.unref === 'function') timer.unref();
-  pendingRealtimeBatches.set(batchKey, { count, branchId, userIds, firstMsg, actorId, timer });
+  pendingRealtimeBatches.set(batchKey, { count, branchId, userIds, firstMsg, actorId, isTargetBoOrHr, timer });
 }

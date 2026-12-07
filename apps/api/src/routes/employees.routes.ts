@@ -9,6 +9,7 @@ import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
 import { dayjs, vnStartOfMonth } from '../lib/time.js';
 import { assertBranchAccess, auditContext, filterByBranch, requirePermission } from '../plugins/auth-context.js';
+import { SocketEvents } from '../realtime/realtime.js';
 import { queueEmployeeOnboardedEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { preloadEmployeePartitionStores } from '../services/partition-write-router.js';
@@ -206,6 +207,9 @@ export async function employeeRoutes(app: FastifyInstance, ctx: AppContext) {
       });
     });
     if (body.avatar_base64) await saveEmployeeAvatar(ctx, { employeeId: created.id, base64: body.avatar_base64, actorId });
+    if (!body.link_user_id && body.create_account && created.user_id) {
+      ctx.realtime()?.toTargets({ roles: ['ADMIN'], excludeUserId: actorId }, SocketEvents.ACCOUNT_PENDING, { id: created.user_id, username: targetUsername, actorId });
+    }
     const onboardSecret = created.user_id ? (body.link_user_id ? (body.initial_pin && body.initial_pin.length >= 6 ? body.initial_pin : undefined) : (body.create_account ? effectiveCreatePin : undefined)) : undefined;
     queueEmployeeOnboardedEmail(ctx, created, request.auth?.user.email, onboardSecret);
     reply.code(201);

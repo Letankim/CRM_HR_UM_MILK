@@ -11,8 +11,9 @@ import { SocketEvents } from '../realtime/realtime.js';
 import { queueAttendanceAdjustmentCreatedEmail, queueAttendanceAdjustmentDecidedEmails } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { findShiftAcrossPartitions } from '../services/data-partition-employee.helper.js';
+import { collectPartitionRecordsSync } from '../services/notification-partition.helper.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
-import { extractMonthKeyFromDate, findPartitionAwareRecord, getPartitionStore, insertPartitionAwareRecord, nextPartitionCode, resolveTargetMonthForRecord, updatePartitionAwareRecord } from '../services/partition-write-router.js';
+import { findPartitionAwareRecord, getPartitionStore, insertPartitionAwareRecord, nextPartitionCode, resolveTargetMonthForRecord, updatePartitionAwareRecord } from '../services/partition-write-router.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
 import { assertDateNotLockedByPayroll } from '../services/salary-profile.service.js';
 import { applyApprovedAdjustmentToShift, assertNoDuplicateAdjustment } from '../services/shift-absent-scanner.js';
@@ -41,7 +42,7 @@ const CREDIT_TAG = '[Sử dụng 100 điểm uy tín]';
 const inferPunchType = (kind: string): 'CHECK_IN' | 'CHECK_OUT' | 'FULL_SHIFT' => (kind === 'FORGOT_CHECK_IN' ? 'CHECK_IN' : kind === 'FORGOT_CHECK_OUT' ? 'CHECK_OUT' : 'FULL_SHIFT');
 const getWeekMonday = (d: string) => dayjs(d).subtract((dayjs(d).day() + 6) % 7, 'day').format('YYYY-MM-DD');
 
-async function refundCreditPointsIfUsed(ctx: AppContext, adj: AttendanceAdjustment, actorId: string) {
+async function refundCreditPointsIfUsed(ctx: AppContext, adj: Pick<AttendanceAdjustment, 'punch_type' | 'reason' | 'employee_id'>, actorId: string) {
   if (adj.punch_type !== 'FULL_SHIFT' || !adj.reason.includes(CREDIT_TAG)) return;
   const emp = ctx.db.employees.get(adj.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === adj.employee_id);
   if (!emp) return;
@@ -66,9 +67,7 @@ export async function sweepExpiredAttendanceAdjustments(ctx: AppContext, actorId
       await refundCreditPointsIfUsed(ctx, adj, actorId);
       autoRejectedIds.push(adj.id);
       const emp = ctx.db.employees.get(adj.employee_id) ?? ctx.db.employees.find((e) => e.employee_code === adj.employee_id);
-      if (emp?.user_id) {
-        await ctx.db.notifications.insert({ recipient_user_id: emp.user_id, recipient_role: '', branch_id: adj.branch_id || 'ALL', category: 'ATTENDANCE', severity: 'WARNING', title: `Phiếu bù công ${adj.adjustment_code} quá hạn 30 phút`, body: `${reason}. Vui lòng liên hệ HR nếu cần hỗ trợ.`, link: '/nv/attendance', read_at: '', entity_type: 'ATTENDANCE_ADJUSTMENTS', entity_id: adj.id }, actorId);
-      }
+      if (emp?.user_id) ctx.realtime()?.toUser(emp.user_id, SocketEvents.NOTIFICATION, { kind: 'ADJUSTMENT_DECIDED', entityId: adj.id, branchId: adj.branch_id, title: `Phiếu bổ sung công (${adj.adjustment_code}) quá hạn 30 phút`, summary: reason, link: '/nv/cong' });
     } else if (adj.status === 'REJECTED') {
       const decidedMs = Date.parse(adj.decided_at || adj.updated_at || adj.created_at);
       if (!Number.isNaN(decidedMs) && nowMs - decidedMs >= retentionMs) {
@@ -77,6 +76,7 @@ export async function sweepExpiredAttendanceAdjustments(ctx: AppContext, actorId
       }
     }
   }
+  if (autoRejectedIds.length > 0) await ensureSyncedNotifications(ctx).catch(() => undefined);
   return { auto_rejected_count: autoRejectedIds.length, purged_rejected_count: purgedRejectedIds.length, auto_rejected_ids: autoRejectedIds, purged_rejected_ids: purgedRejectedIds };
 }
 
@@ -90,9 +90,7 @@ export function registerAttendanceAdjustmentRoutes(app: FastifyInstance, ctx: Ap
       const myEmp = findLinkedEmployeeForUser(request.auth!.user, ctx);
       scoped = myEmp ? scoped.filter((a) => a.employee_id === myEmp.id || a.employee_id === myEmp.employee_code) : [];
     }
-    if (activeMonth) {
-      scoped = scoped.filter((a) => !a.work_date || extractMonthKeyFromDate(a.work_date) === activeMonth);
-    }
+    if (activeMonth) scoped = scoped.filter((a) => !a.work_date || resolveTargetMonthForRecord(ctx.db, 'ATTENDANCE_ADJUSTMENTS', { work_date: a.work_date, assignment_id: a.assignment_id }, a.work_date) === activeMonth);
     const mapped = scoped.map((a) => mapAdjustmentRecord(ctx, a)).filter((a) => (!query.branch_id || query.branch_id === 'ALL' || a.branch_id === query.branch_id) && (!query.status || query.status === 'ALL' || a.status === query.status));
     return sendPaginated(request, 'Lấy danh sách phiếu bổ sung và điều chỉnh công thành công', paginateAndSort(mapped, { page: query.page, perPage: query.per_page, sortBy: query.sort_by, sortOrder: query.sort_order, defaultSortBy: 'created_at', defaultSortOrder: 'desc', allowedSortFields: ['created_at', 'work_date', 'status'], q: query.q, searchExtractor: (i) => [i.adjustment_code, i.employeeCode, i.employeeName, i.reason, i.work_date], filters: { branch_id: query.branch_id, status: query.status } }));
   };
@@ -126,31 +124,26 @@ export function registerAttendanceAdjustmentRoutes(app: FastifyInstance, ctx: Ap
     const targetAdjStore = await getPartitionStore<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS', targetMonth, caller.id);
     assertNoDuplicateAdjustment(ctx.db, emp, matchedShift?.id ?? body.assignment_id, workDate, shiftCode, punchType, targetAdjStore);
     if (body.enforce_weekly_limit || isMeRoute) {
-      const weekMonday = getWeekMonday(workDate);
-      const weekExisting = targetAdjStore.filter((a) => (a.employee_id === emp.id || a.employee_id === emp.employee_code) && a.status !== 'REJECTED' && getWeekMonday(a.work_date) === weekMonday);
-      if (weekExisting.length >= SYSTEM_CONFIG.defaults.adjustmentWeeklyMaxCount) {
-        throw Errors.badRequest(`Mỗi nhân viên chỉ được gửi tối đa ${SYSTEM_CONFIG.defaults.adjustmentWeeklyMaxCount} phiếu bổ sung công trong 1 tuần (tuần bắt đầu ${weekMonday})`);
-      }
+      const weekMonday = getWeekMonday(workDate), weekExisting = collectPartitionRecordsSync<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS').filter((a) => (a.employee_id === emp.id || a.employee_id === emp.employee_code) && a.status !== 'REJECTED' && getWeekMonday(a.work_date) === weekMonday);
+      if (weekExisting.length >= SYSTEM_CONFIG.defaults.adjustmentWeeklyMaxCount) throw Errors.badRequest(`Mỗi nhân viên chỉ được gửi tối đa ${SYSTEM_CONFIG.defaults.adjustmentWeeklyMaxCount} phiếu bổ sung công trong 1 tuần (tuần bắt đầu ${weekMonday})`);
     }
     const shouldUseCredit = (isMeRoute || body.use_credit_points === true || body.enforce_credit_points === true) && punchType === 'FULL_SHIFT';
-    let finalReason = body.reason;
+    let finalReason = body.reason, deductedCredit = false;
     if (shouldUseCredit) {
       const costPts = SYSTEM_CONFIG.defaults.adjustmentFullShiftCreditCost, curPts = emp.attendance_credit_points ?? 0;
-      if (curPts < costPts) {
-        throw Errors.badRequest(`Bạn cần tối thiểu ${costPts} điểm tích lũy chuyên cần để gửi phiếu bù công cả ngày (hiện có ${curPts} điểm)`);
-      }
-      await ctx.db.employees.update(emp.id, emp.version, { attendance_credit_points: curPts - costPts }, caller.id);
+      if (curPts < costPts) throw Errors.badRequest(`Bạn cần tối thiểu ${costPts} điểm tích lũy chuyên cần để gửi phiếu bù công cả ngày (hiện có ${curPts} điểm)`);
       if (!finalReason.includes(CREDIT_TAG)) finalReason = `${finalReason} ${CREDIT_TAG}`.slice(0, 300);
     }
     const shiftStart = matchedShift?.start_at || body.requested_check_in_at, shiftEnd = matchedShift?.end_at || body.requested_check_out_at, shiftHours = matchedShift?.scheduled_hours || body.requested_hours;
     const meta = resolveShiftTimeDetails(ctx, shiftCode, matchedShift?.id ?? '', effectiveBranchId);
     const evidence = hasEvidence ? await persistAttendancePhoto(ctx, { base64: body.evidence_photo_base64, employeeCode: emp.employee_code, checkType: 'EVIDENCE', workDate, shiftFolder: buildShiftFolderName(meta.shiftLabel, shiftCode, shiftStart, shiftEnd), rootFolder: 'EVIDENCE' }) : null;
+    if (shouldUseCredit) { await ctx.db.employees.update(emp.id, emp.version, { attendance_credit_points: (emp.attendance_credit_points ?? 0) - SYSTEM_CONFIG.defaults.adjustmentFullShiftCreditCost }, caller.id); deductedCredit = true; }
     const created = await insertPartitionAwareRecord<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS', {
       adjustment_code: nextPartitionCode(targetAdjStore, 'ADJ-', 'adjustment_code'), event_id: body.event_id, assignment_id: matchedShift?.id ?? body.assignment_id, employee_id: emp.id, branch_id: effectiveBranchId,
       work_date: workDate, shift_code: shiftCode, kind: body.kind, punch_type: punchType, requested_time: punchType === 'CHECK_IN' ? shiftStart : shiftEnd,
       requested_check_in_at: punchType === 'CHECK_OUT' ? shiftStart : (body.requested_check_in_at || shiftStart), requested_check_out_at: punchType === 'CHECK_IN' ? shiftEnd : (body.requested_check_out_at || shiftEnd), requested_hours: shiftHours,
       reason: finalReason, evidence_file_id: evidence?.fileId ?? '', exception_source: isSelfEmp ? 'EMPLOYEE' : 'MANAGER', status: 'PENDING', store_confirmed_by: '', store_confirmed_at: '', store_note: '', hr_decision: 'PENDING', decided_by: '', decision_reason: '', decided_at: '', record_id: '', applied_to_record: false,
-    }, workDate, caller.id);
+    }, workDate, caller.id).catch(async (err) => { if (deductedCredit) await refundCreditPointsIfUsed(ctx, { punch_type: punchType, reason: finalReason, employee_id: emp.id }, caller.id).catch(() => undefined); throw err; });
     evidence?.syncDrive?.(async (driveFileId) => { queueAdjustmentPhotoDrivePatch(ctx, created.id, driveFileId); });
     queueAttendanceAdjustmentCreatedEmail(ctx, created, caller.id);
     const reqAuditCtx = auditContext(request);

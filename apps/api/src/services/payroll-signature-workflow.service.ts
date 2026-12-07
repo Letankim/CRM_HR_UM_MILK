@@ -3,7 +3,7 @@ import type { AppContext } from '../context.js';
 import { AppError, Errors } from '../lib/errors.js';
 import { nowIso, vnNow } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
-import { resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
+import { resolveFinanceMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { ensureSyncedNotifications } from './notification-sync.service.js';
 import {
   getConfiguredAdminSignature,
@@ -43,7 +43,7 @@ export function notifyPayrollRoleWithEmail(
     }, { dedupeKey: `payroll_wf:${role}:${params.entityId}:v${params.version ?? 1}:${to}` });
   }
   if (seenEmails.size === 0) {
-    const fallback = resolveSystemHrMailbox(ctx);
+    const fallback = resolveFinanceMailbox(ctx);
     if (fallback && fallback !== actorEmail) {
       seenEmails.add(fallback);
       ctx.email.enqueue({
@@ -62,7 +62,8 @@ export function assertPeriodApprovalSoD(actor: { id: string; role: string; hasSy
   if (actor.role !== 'ADMIN' && !actor.hasSysConfig) {
     throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Chỉ Ban Quản trị mới có quyền phê duyệt bảng lương');
   }
-  if (before.reconciled_by === actor.id && actor.role !== 'ADMIN') {
+  const reconcilerId = before.reconciled_by || (before.status === 'RECONCILE' ? before.updated_by : '');
+  if (reconcilerId && reconcilerId === actor.id) {
     throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Người trình đối soát không thể tự phê duyệt kỳ lương (nguyên tắc tách biệt 3 chữ ký)');
   }
 }

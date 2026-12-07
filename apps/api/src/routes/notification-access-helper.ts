@@ -1,5 +1,6 @@
-import type { Employee, NotificationRow, Role, User } from '@umbm/shared';
+import type { AttendanceAdjustment, Employee, LeaveRequest, NotificationRow, Role, ShiftAssignment, ShiftSwap, User } from '@umbm/shared';
 import type { AppContext } from '../context.js';
+import { findPartitionRecordSync } from '../services/notification-partition.helper.js';
 import { isNotificationCreatedByOrSelfAction } from '../services/notification-sync.service.js';
 import { resolveEmployeeBranchId } from './account-employee-sync.js';
 import { doesUserMatchAudience } from './job-positions-and-audiences.routes.js';
@@ -53,7 +54,7 @@ export function isNotificationVisibleToUser(
   if (userIds.includes('NONE')) return false;
   if (userIds.length > 0 && !userIds.includes('ALL')) return userIds.includes(user.id);
 
-  const rawId = (n.entity_id || '').replace(/_(STORE_CONFIRMED|APPROVED|REJECTED|PENDING_PEER|PEER_ACCEPTED|ESCALATED)$/, '');
+  const rawId = (n.entity_id || '').replace(/_(STORE_CONFIRMED|APPROVED|REJECTED|PENDING_PEER|PEER_ACCEPTED|ESCALATED|CLAIMED|SUPPORT)$/, '');
   let notifBranch = n.branch_id || 'ALL';
   let isBoOrHr = false;
   const checkEmp = (eid?: string, fb = '', creatorId = '') => {
@@ -63,13 +64,20 @@ export function isNotificationVisibleToUser(
     isBoOrHr = emp?.staff_group === 'BACKOFFICE' || ['ADMIN', 'HR', 'FINANCE', 'MKT', 'STORE'].includes(empUserRole || '') || ['ADMIN', 'HR', 'FINANCE', 'MKT'].includes(creatorRole || '');
     notifBranch = (emp?.branch_id || (eid ? resolveEmployeeBranchId(ctx, eid, fb || n.branch_id) : fb || n.branch_id)) || 'ALL';
   };
-  if (n.entity_type === 'ATT_ADJ_HR') { const adj = ctx.db.attendanceAdjustments.get(rawId); checkEmp(adj?.employee_id, adj?.branch_id, adj?.created_by); }
-  else if (n.entity_type === 'LEAVE_ROLE') { const l = ctx.db.leaveRequests.get(rawId); checkEmp(l?.employee_id, l?.branch_id, l?.created_by); }
-  else if (n.entity_type === 'SHIFT_DRAFT_ROLE') { const a = ctx.db.shiftAssignments.get(rawId); checkEmp(a?.employee_id, a?.branch_id, a?.created_by); }
-  else if (n.entity_type === 'SWAP_STORE') { const s = ctx.db.shiftSwaps.get(rawId); checkEmp(s?.requester_id, s?.branch_id, s?.created_by); }
+  if (n.entity_type === 'ATT_ADJ_HR') { const adj = findPartitionRecordSync<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS', rawId); checkEmp(adj?.employee_id, adj?.branch_id, adj?.created_by); }
+  else if (n.entity_type === 'LEAVE_ROLE' || n.entity_type === 'EMERGENCY_LEAVE_URGENT') { const l = findPartitionRecordSync<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', rawId); checkEmp(l?.employee_id, l?.branch_id, l?.created_by); }
+  else if (n.entity_type === 'SHIFT_DRAFT_ROLE') { const a = findPartitionRecordSync<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', rawId); checkEmp(a?.employee_id, a?.branch_id, a?.created_by); }
+  else if (n.entity_type === 'SWAP_STORE' || n.entity_type === 'DISPATCH_CLAIMED_STORE' || n.entity_type === 'DISPATCH_OPEN') {
+    const s = findPartitionRecordSync<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', rawId);
+    if (n.entity_type === 'DISPATCH_OPEN' && s?.requester_id && myEmp && (s.requester_id === myEmp.id || s.requester_id === myEmp.employee_code)) return false;
+    checkEmp(s?.requester_id, s?.branch_id, s?.created_by);
+    if (n.entity_type === 'DISPATCH_OPEN' && s?.branch_id) notifBranch = s.branch_id;
+    if (n.entity_type === 'DISPATCH_OPEN' && myEmp?.staff_group === 'BACKOFFICE') return false;
+  }
+  else if (n.entity_type === 'SUPPORT_STORE') { const s = findPartitionRecordSync<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', rawId); notifBranch = s?.target_branch_id || n.branch_id || 'ALL'; }
 
   const isGlobalBackofficeRole = ['ADMIN', 'HR', 'FINANCE', 'MKT'].includes(user.role);
-  const isWorkflowRoleNotif = ['ATT_ADJ_HR', 'LEAVE_ROLE', 'SHIFT_DRAFT_ROLE', 'SWAP_STORE', 'EMG_STORE'].includes(n.entity_type);
+  const isWorkflowRoleNotif = ['ATT_ADJ_HR', 'LEAVE_ROLE', 'EMERGENCY_LEAVE_URGENT', 'SHIFT_DRAFT_ROLE', 'SWAP_STORE', 'EMG_STORE', 'DISPATCH_CLAIMED_STORE', 'SUPPORT_STORE', 'DISPATCH_OPEN'].includes(n.entity_type);
   if (user.role === 'STORE' && ((n.entity_type === 'ATT_ADJ_HR' && n.entity_id.endsWith('_STORE_CONFIRMED')) || (n.entity_type === 'EMG_STORE' && n.entity_id.endsWith('_ESCALATED')) || (isWorkflowRoleNotif && isBoOrHr))) return false;
   const inBranch = isGlobalBackofficeRole || (branchScope === 'ALL' && !isWorkflowRoleNotif) || (!isWorkflowRoleNotif && (!notifBranch || notifBranch === 'ALL')) || (Array.isArray(branchScope) && Boolean(notifBranch && notifBranch !== 'ALL') && branchScope.includes(notifBranch));
   if (!inBranch) return false;

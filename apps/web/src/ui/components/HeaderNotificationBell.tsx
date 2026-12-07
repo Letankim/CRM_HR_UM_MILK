@@ -5,13 +5,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Flex, List, Popover, Space, Spin, Switch, Tag, Tooltip, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useRouter } from 'next/navigation';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { api } from '@/lib/api';
 import {
-  buildNotificationCenterUrl, dispatchOsDesktopNotification, isUserOutsideCurrentTab,
-  shouldTriggerFloatingPopup, useDesktopNotifications, type FloatingNotifPayload,
+  buildNotificationCenterUrl, useDesktopNotifications, type FloatingNotifPayload,
 } from '@/lib/desktop-notification';
-import { useTrackUnreadNotifications } from '@/lib/notification-sound';
 import { BRAND } from '../theme';
 
 interface HeaderNotifItem extends FloatingNotifPayload {
@@ -43,32 +41,17 @@ export function HeaderNotificationBell({
     router.push(targetUrl || buildNotificationCenterUrl(portal, notifId));
   }, [portal, qc, router]);
 
-  const { desktopEnabled, permission, toggleDesktopEnabled, requestPermissionNow } = useDesktopNotifications(portal, handleNavigateToNotif);
+  const { permission, desktopEnabled, toggleDesktopEnabled, requestPermissionNow } = useDesktopNotifications(portal, handleNavigateToNotif);
 
   const markAllMut = useMutation({
     mutationFn: () => api.post('/notifications/mark-all-read', {}),
     onSuccess: () => { message.success('Đã đánh dấu đã đọc tất cả thông báo'); void qc.invalidateQueries({ queryKey: ['notifications'] }); },
+    onError: (err) => { message.error((err as Error).message || 'Không thể đánh dấu đã đọc tất cả thông báo'); },
   });
 
   const notifItems = notifsQ.data?.data ?? [], notifTotal = notifsQ.data?.meta.pagination.total ?? 0;
   const unreadCount = Number(notifsQ.data?.meta.filters?.unread_count ?? notifItems.filter((n) => n.readStatus === 'UNREAD').length);
   const badgeText = unreadCount > 99 ? '99+' : String(unreadCount);
-  const unreadKeys = useMemo(() => notifItems.filter((n) => n.readStatus === 'UNREAD').map((n) => `ntf:${n.id}`), [notifItems]);
-
-  useTrackUnreadNotifications(userId, unreadKeys, notifsQ.isSuccess, (newKeys) => {
-    const newlyArrived = notifItems.filter((n) => newKeys.includes(`ntf:${n.id}`));
-    const firstNew = newlyArrived[0];
-    if (!firstNew) return;
-    if (isUserOutsideCurrentTab()) {
-      for (const item of newlyArrived.slice(0, 2)) {
-        if (shouldTriggerFloatingPopup(item.id)) {
-          void dispatchOsDesktopNotification(item, portal, handleNavigateToNotif);
-        }
-      }
-    } else {
-      message.info({ key: `rt-${portal}-bell-toast`, content: `Thông báo mới: ${firstNew.title}` });
-    }
-  });
 
   const popoverContent = (
     <div style={{ width: 456, maxWidth: 'calc(100vw - 32px)' }}>
@@ -91,7 +74,7 @@ export function HeaderNotificationBell({
         </Space>
       </Flex>
 
-      <Spin spinning={notifsQ.isFetching}>
+      <Spin spinning={notifsQ.isLoading || (notifsQ.isFetching && !notifsQ.data)}>
         <div style={{ maxHeight: 'min(340px, calc(100dvh - 180px))', overflowY: 'auto', paddingRight: 2 }}>
           {notifItems.length === 0 ? (
             <div style={{ padding: '14px 4px', textAlign: 'center', color: '#64748B', fontSize: 12 }}>Chưa có thông báo hoặc bản tin mới</div>

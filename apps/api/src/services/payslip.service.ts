@@ -27,13 +27,15 @@ function resolvePayslipLinkedUsers(ctx: AppContext, slips: Payslip[]): Array<{ s
   return out;
 }
 
-function emitPayslipRealtime(ctx: AppContext, period: PayPeriod, allActiveSlips: Payslip[], notifySlips: Payslip[], isPaid = false) {
+function emitPayslipRealtime(ctx: AppContext, period: PayPeriod, allActiveSlips: Payslip[], notifySlips: Payslip[], isPaid = false, actorId?: string) {
   const allUserIds = resolvePayslipLinkedUsers(ctx, allActiveSlips).map((x) => x.userId);
-  ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE', 'HR'], userIds: allUserIds }, SocketEvents.PAYROLL_UPDATED, { periodId: period.id, status: period.status });
+  ctx.realtime()?.toTargets({ roles: ['ADMIN', 'FINANCE', 'HR'], userIds: allUserIds, excludeUserId: actorId }, SocketEvents.PAYROLL_UPDATED, { periodId: period.id, status: period.status });
   for (const { slip, userId } of resolvePayslipLinkedUsers(ctx, notifySlips)) {
-    ctx.realtime()?.toUser(userId, SocketEvents.NOTIFICATION, {
-      kind: 'PAYROLL', code: slip.payslip_code,
+    if (userId === actorId) continue;
+    ctx.realtime()?.toTargets({ userIds: [userId], excludeUserId: actorId }, SocketEvents.NOTIFICATION, {
+      kind: 'PAYROLL', entityId: slip.id, code: slip.payslip_code,
       title: isPaid ? `Đã thanh toán lương kỳ ${period.name}` : `Phiếu lương ${period.name} đã phát hành`,
+      link: '/nv/phieu-luong', actorId,
     });
   }
 }
@@ -74,7 +76,7 @@ export async function generatePayslips(
   }
   await ensureSyncedNotifications(ctx);
   const notifySlips = opts?.forceEmail || opts?.isPaid ? (unpaid.length > 0 || opts?.forceEmail ? activeSlips : created) : (created.length > 0 ? created : slipsToEmail);
-  if (notifySlips.length > 0) emitPayslipRealtime(ctx, period, activeSlips, notifySlips, Boolean(opts?.isPaid));
+  if (notifySlips.length > 0) emitPayslipRealtime(ctx, period, activeSlips, notifySlips, Boolean(opts?.isPaid), actorId);
   return activeSlips;
 }
 
@@ -96,8 +98,10 @@ export async function ensurePublishedPeriodPayslips(ctx: AppContext, actorId = '
 }
 
 export function buildPayslipPayload(ctx: AppContext, period: PayPeriod, s: PayrollSnapshot, revision: number, net: number, gross: number) {
-  const allowances = s.meal_allowance_vnd + s.transport_allowance_vnd + s.other_allowances_vnd + s.shift_swap_allowance_vnd;
-  const bonus = s.attendance_bonus_vnd + s.kpi_bonus_vnd;
+  const allowances = s.meal_allowance_vnd + s.transport_allowance_vnd + s.other_allowances_vnd + s.shift_swap_allowance_vnd + (s.ot_daily_allowance_vnd ?? 0);
+  const bonus = s.attendance_bonus_vnd + s.kpi_bonus_vnd + (s.manual_bonus_vnd ?? 0);
+  const manualBaseOt = (s.manual_base_add_vnd ?? 0) + (s.manual_ot_add_vnd ?? 0);
+  const manualDeduct = (s.manual_advance_deduct_vnd ?? 0) + (s.manual_kpi_deduct_vnd ?? 0) + (s.manual_uniform_deduct_vnd ?? 0);
   return {
     period_id: period.id, employee_id: s.employee_id, snapshot_id: s.id, revision, status: 'PUBLISHED' as const, published_at: nowIso(),
     payslip_code: `PL-${period.period_code}-${s.employee_code}${revision > 1 ? `-R${revision}` : ''}`,
@@ -105,8 +109,8 @@ export function buildPayslipPayload(ctx: AppContext, period: PayPeriod, s: Payro
     branch_id: s.branch_id, branch_name: s.branch_name, stage: s.stage, total_shifts_count: s.total_shifts_count,
     approved_hours: s.approved_hours, ot_hours: s.ot_hours, base_salary_vnd: s.base_salary_vnd, ot_pay_vnd: s.ot_pay_vnd,
     total_allowances_vnd: allowances, total_bonus_vnd: bonus,
-    total_adjustments_vnd: s.positive_adjustments_vnd + (net - s.net_vnd),
-    total_deductions_vnd: s.approved_deductions_vnd + s.advance_deduction_vnd,
+    total_adjustments_vnd: s.positive_adjustments_vnd + manualBaseOt + (net - s.net_vnd),
+    total_deductions_vnd: s.approved_deductions_vnd + s.advance_deduction_vnd + manualDeduct,
     gross_vnd: Math.max(0, gross), net_vnd: Math.max(0, net), breakdown_json: JSON.stringify(mapSnapshot(s, ctx)),
     viewed_by_employee_at: '', employee_confirmed_at: '', dispute_status: 'NONE' as const, dispute_reason: '', pdf_drive_file_id: '',
     admin_signature_file_id: period.admin_signature_file_id || '',

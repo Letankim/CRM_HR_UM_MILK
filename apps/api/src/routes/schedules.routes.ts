@@ -5,7 +5,7 @@ import type { AppContext } from '../context.js';
 import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
 import { assertBranchAccess, auditContext, filterByBranch, requirePermission } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { queueScheduleShiftEmail } from '../services/action-email-dispatcher.js';
@@ -57,7 +57,7 @@ export async function scheduleRoutes(app: FastifyInstance, ctx: AppContext) {
       for (const k of [ev.assignment_id, `emp:${ev.employee_id}:${ev.work_date}:${ev.shift_code}`].filter(Boolean)) {
         const cur = evMap.get(k) ?? {};
         if (ev.type === 'CHECK_OUT') cur.hasOut = true;
-        else if (!cur.inHm) { const hm = dayjs(ev.server_time).format('HH:mm'); cur.inHm = hm; cur.inLateMins = ev.late_minutes || Math.max(0, parseHm(hm) - parseHm(ev.scheduled_time || '07:00')); }
+        else if (!cur.inHm) { const hm = dayjs(ev.server_time).tz(APP_TZ).format('HH:mm'); cur.inHm = hm; cur.inLateMins = ev.late_minutes || Math.max(0, parseHm(hm) - parseHm(ev.scheduled_time || '07:00')); }
         evMap.set(k, cur);
       }
     }

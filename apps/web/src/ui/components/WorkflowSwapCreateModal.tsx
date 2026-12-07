@@ -12,7 +12,7 @@ import type { WorkflowAssignmentOption } from './ScheduleWorkflowModals';
 interface Props {
   open: boolean; employees: { value: string; label: string; branchId?: string; canSwapShift?: boolean }[];
   assignments: WorkflowAssignmentOption[]; branches?: { id: string; name: string; code?: string }[];
-  presetKind?: 'SWAP' | 'GIVE' | 'HR_DISPATCH' | 'HR_SUPPORT'; submitting?: boolean; onClose: () => void; onSubmit: (body: Record<string, unknown>) => void;
+  presetKind?: 'SWAP' | 'GIVE' | 'HR_DISPATCH' | 'HR_SUPPORT'; submitting?: boolean; onClose: () => void; onSubmit: (body: Record<string, unknown>, onDone?: () => void) => void;
 }
 
 const fmtShift = (a: WorkflowAssignmentOption) => `${dayjs(a.workDate).format('DD/MM/YYYY')} — ${a.shiftLabel}${a.startAt ? ` (${a.startAt} – ${a.endAt})` : ''}`, isFree = (a: WorkflowAssignmentOption) => a.status === 'PUBLISHED' && !a.pendingSwapCode && !a.pendingLeaveCode;
@@ -126,8 +126,10 @@ export function WorkflowSwapCreateModal({ open, employees, assignments, branches
         form={form} layout="vertical" initialValues={{ kind: 'GIVE', shift_code: 'CA_SANG', work_date: todayStr }}
         onFinish={(v) => {
           if (submitting) return;
-          onSubmit({ ...v, from_assignment_id: isSupport ? '' : (v.from_assignment_id || ''), to_assignment_id: v.kind === 'SWAP' ? v.to_assignment_id : '', peer_id: isDispatchOrSupport ? '' : v.peer_id, target_branch_id: v.kind === 'HR_SUPPORT' ? v.target_branch_id : (v.kind === 'HR_DISPATCH' ? v.branch_id : '') });
-          form.resetFields(); onClose();
+          onSubmit(
+            { ...v, from_assignment_id: isSupport ? '' : (v.from_assignment_id || ''), to_assignment_id: v.kind === 'SWAP' ? v.to_assignment_id : '', peer_id: isDispatchOrSupport ? '' : v.peer_id, target_branch_id: v.kind === 'HR_SUPPORT' ? v.target_branch_id : (v.kind === 'HR_DISPATCH' ? v.branch_id : '') },
+            () => { form.resetFields(); onClose(); },
+          );
         }}
         onValuesChange={(changed) => {
           if (changed.from_assignment_id) {

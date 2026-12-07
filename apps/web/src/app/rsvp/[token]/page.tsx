@@ -73,7 +73,7 @@ export default function PublicInterviewRsvpPage() {
   if (loading) {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC' }}>
-        <Spin size="large" tip="Đang tải thông tin lịch phỏng vấn Ụm Bò Milk..." />
+        <Spin size="large" tip="Đang tải thông tin lịch phỏng vấn Ụm Bò Milk..."><div style={{ padding: 24 }} /></Spin>
       </div>
     );
   }

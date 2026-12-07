@@ -49,7 +49,8 @@ function EmployeesView() {
     return `/admin/employees?${sp}`;
   };
 
-  const query = useQuery({ queryKey: ['employees', branchId, stage, staffGroup, status, q, page, perPage], queryFn: () => api.list<EmployeeRowItem>(buildQueryUrl(false)) });
+  const query = useQuery({ queryKey: ['employees', branchId, stage, staffGroup, status, q, page, perPage], queryFn: () => api.list<EmployeeRowItem>(buildQueryUrl(false)), enabled: section === 'employees' });
+  const allEmpSelectQ = useQuery({ queryKey: ['employees', 'all-select'], queryFn: () => api.list<{ id: string; employeeCode: string; fullName: string }>('/admin/employees?per_page=500'), enabled: modalOpen || section === 'recruitment' || section === 'tests', staleTime: 60_000 });
 
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
@@ -108,7 +109,9 @@ function EmployeesView() {
 
   const branchOptions = useMemo(() => (branchesQuery.data?.data ?? []).map((b) => ({ value: b.id, label: `${b.code} — ${b.name}` })), [branchesQuery.data]);
   const branchSelectOptions = branchOptions.length === 1 ? [{ value: 'ALL', label: branchOptions[0]!.label }] : [{ value: 'ALL', label: 'Tất cả chi nhánh' }, ...branchOptions];
-  const existingCodes = useMemo(() => (query.data?.data ?? []).map((e) => e.employeeCode), [query.data]);
+  const existingCodes = useMemo(() => (allEmpSelectQ.data?.data ?? query.data?.data ?? []).map((e) => e.employeeCode), [allEmpSelectQ.data, query.data]);
+  const allEmployeesOptions = useMemo(() => (allEmpSelectQ.data?.data ?? query.data?.data ?? []).map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.fullName}` })), [allEmpSelectQ.data, query.data]);
+  const liveDetailRow = useMemo(() => (detailRow ? (query.data?.data.find((r) => r.id === detailRow.id) ?? detailRow) : null), [detailRow, query.data?.data]);
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -141,15 +144,15 @@ function EmployeesView() {
             onExportExcel={() => exportEmployeesExcel(query.data?.data ?? [], canSeeSalary)} onRefresh={handleManualRefresh} refreshing={manualRefreshing}
             primaryActionLabel={canManage ? 'Thêm nhân sự mới' : undefined} onPrimaryAction={canManage ? () => { setEditingRow(null); setModalOpen(true); } : undefined}
           />
-          <DataTableCard<EmployeeRowItem> columns={columns} dataSource={query.data?.data} meta={query.data?.meta} loading={query.isLoading || query.isFetching || manualRefreshing} codeExtractor={(r) => r.employeeCode} onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }} onRowClick={setDetailRow} bulkActions={bulkActions} />
+          <DataTableCard<EmployeeRowItem> columns={columns} dataSource={query.data?.data} meta={query.data?.meta} loading={query.isLoading || (query.isFetching && !query.data) || manualRefreshing} codeExtractor={(r) => r.employeeCode} onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }} onRowClick={setDetailRow} bulkActions={bulkActions} />
           <EmployeeCreateModal open={modalOpen} editing={editingRow} existingCodes={existingCodes} branches={branchOptions} onClose={() => { setModalOpen(false); setEditingRow(null); }} />
           <JobPositionsManagerModal open={posModalOpen} onClose={() => setPosModalOpen(false)} />
           <PromoteOfficialModal employee={promotingRow} loading={promoteSingle.isPending} onClose={() => setPromotingRow(null)} onConfirm={(v) => promotingRow && promoteSingle.mutate({ row: promotingRow, ...v })} />
-          <EmployeeDetailDrawer employee={detailRow} canManage={canManage} canPromote={canPromote} canSeeSalary={canSeeSalary} promoting={promoteSingle.isPending} onEdit={(r) => { setEditingRow(r); setModalOpen(true); }} onPromoteOfficial={(r) => setPromotingRow(r)} onClose={() => setDetailRow(null)} />
+          <EmployeeDetailDrawer employee={liveDetailRow} canManage={canManage} canPromote={canPromote} canSeeSalary={canSeeSalary} promoting={promoteSingle.isPending} onEdit={(r) => { setEditingRow(r); setModalOpen(true); }} onPromoteOfficial={(r) => setPromotingRow(r)} onClose={() => setDetailRow(null)} />
           {decisionModalElement}
         </>
       ) : (
-        <RecruitmentAndTestTabs activeTab={section === 'tests' ? 'tests' : 'recruitment'} onTabChange={(t) => updateUrlParam('section', t)} branches={branchOptions} employees={(query.data?.data ?? []).map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.fullName}` }))} />
+        <RecruitmentAndTestTabs activeTab={section === 'tests' ? 'tests' : 'recruitment'} onTabChange={(t) => updateUrlParam('section', t)} branches={branchOptions} employees={allEmployeesOptions} />
       )}
     </Space>
   );

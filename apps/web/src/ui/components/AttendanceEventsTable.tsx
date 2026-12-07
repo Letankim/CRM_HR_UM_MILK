@@ -157,8 +157,10 @@ export function AttendanceEventsTable({ externalFilters }: Props) {
   });
 
   const handleExportExcel = async () => {
-    const res = await api.list<AttendanceEventRow>(`/admin/attendance/sessions?${buildSp(1, 100)}`);
-    exportAttendanceEventsExcel(res.data);
+    try {
+      const res = await api.list<AttendanceEventRow>(`/admin/attendance/sessions?${buildSp(1, 200)}`);
+      exportAttendanceEventsExcel(res.data);
+    } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xuất Excel thất bại'); }
   };
 
   const branchList = branchesQ.data?.data ?? [];
@@ -194,7 +196,7 @@ export function AttendanceEventsTable({ externalFilters }: Props) {
         </Flex>
       </div>
       <SelectableTable<AttendanceEventRow>
-        size="small" rowKey="id" loading={sessionsQ.isLoading || sessionsQ.isFetching} onRowClick={setDetailRow}
+        size="small" rowKey="id" loading={sessionsQ.isLoading || (sessionsQ.isFetching && !sessionsQ.data)} onRowClick={setDetailRow}
         bulkActions={[
           { key: 'export', label: 'Xuất Excel đã chọn', icon: <DownloadOutlined />, onClick: (sel) => exportAttendanceEventsExcel(sel) },
           ...(canManageEvents ? [{ key: 'delete', label: 'Xóa điểm danh đã chọn', danger: true, icon: <DeleteOutlined />, loading: deleteMut.isPending, confirm: 'Xác nhận xóa các bản ghi điểm danh đã chọn?', onClick: (sel: AttendanceEventRow[]) => deleteMut.mutate(sel) }] : []),

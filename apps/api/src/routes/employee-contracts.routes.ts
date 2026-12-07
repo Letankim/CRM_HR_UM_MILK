@@ -12,6 +12,7 @@ import { nowIso } from '../lib/time.js';
 import { assertBranchAccess, auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { runBackgroundSideEffect, tolerantWrite } from '../services/background-write.js';
 import { readPartitionRegistry } from '../services/data-partition.service.js';
+import { invalidateHistoricalShiftsCache } from '../services/historical-shifts-loader.js';
 import { getPartitionStore } from '../services/partition-write-router.js';
 import { findLinkedEmployeeForUser, mapEmployeeRecord, maskEmployeeForPerms } from './employee-mapper.js';
 import {
@@ -76,6 +77,7 @@ export async function cleanupProbationShiftsAfterOfficial(ctx: AppContext, emp: 
       }
     }
   }
+  if (removed > 0) invalidateHistoricalShiftsCache(ctx.db);
   return removed;
 }
 

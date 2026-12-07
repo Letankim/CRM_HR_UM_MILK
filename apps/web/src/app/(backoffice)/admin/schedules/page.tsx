@@ -60,10 +60,7 @@ function SchedulesView() {
   }, [viewMode, weekStart, calMonth, perPage]);
 
   const buildUrl = (force = false) => {
-    const sp = new URLSearchParams({
-      page: viewMode === 'TABLE' ? String(page) : '1',
-      per_page: String(dateRangeParams.limit),
-    });
+    const sp = new URLSearchParams({ page: viewMode === 'TABLE' ? String(page) : '1', per_page: String(dateRangeParams.limit) });
     if (branchId !== 'ALL') sp.set('branch_id', branchId);
     if (shiftCode !== 'ALL') sp.set('shift_code', shiftCode);
     if (status !== 'ALL' && viewMode !== 'ATTENDANCE') sp.set('status', status);
@@ -74,23 +71,14 @@ function SchedulesView() {
     return `/admin/schedules?${sp}`;
   };
 
-  const query = useQuery({
-    queryKey: ['schedules', viewMode, branchId, shiftCode, status, q, page, dateRangeParams.from, dateRangeParams.to, dateRangeParams.limit],
-    queryFn: () => api.list<ScheduleAssignmentItem>(buildUrl(false)),
-    enabled: section === 'schedules' && viewMode !== 'ATTENDANCE',
-    staleTime: 20_000,
-    placeholderData: (prev) => prev,
-  });
+  const query = useQuery({ queryKey: ['schedules', viewMode, branchId, shiftCode, status, q, page, dateRangeParams.from, dateRangeParams.to, dateRangeParams.limit], queryFn: () => api.list<ScheduleAssignmentItem>(buildUrl(false)), enabled: section === 'schedules' && viewMode !== 'ATTENDANCE', staleTime: 20_000, placeholderData: (prev) => prev });
   const needFullScope = section === 'schedules' && viewMode !== 'ATTENDANCE' && (viewMode === 'TABLE' || Boolean(q.trim()) || status !== 'ALL');
   const scopeFrom = dateRangeParams.from || weekStart.format('YYYY-MM-DD'), scopeTo = dateRangeParams.to || weekStart.add(6, 'day').format('YYYY-MM-DD');
   const staffingScopeQ = useQuery({ queryKey: ['schedules', 'STAFFING_SCOPE', branchId, scopeFrom, scopeTo], queryFn: () => api.list<ScheduleAssignmentItem>(`/admin/schedules?page=1&per_page=1000&from_date=${scopeFrom}&to_date=${scopeTo}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`), enabled: needFullScope, staleTime: 15_000 });
-  const weekLeavesQ = useQuery({
-    queryKey: ['leave-requests-matrix', branchId, dateRangeParams.from, dateRangeParams.to],
-    queryFn: () => api.list<Record<string, unknown>>(`/admin/leave-requests?page=1&per_page=200&lite=1&from_date=${dateRangeParams.from}&to_date=${dateRangeParams.to}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`),
-    enabled: section === 'schedules' && viewMode === 'WEEK_MATRIX' && Boolean(dateRangeParams.from),
-    staleTime: 30_000,
-    placeholderData: (prev) => prev,
-  });
+  const wfFrom = useMemo(() => dayjs().startOf('month').subtract(7, 'day').format('YYYY-MM-DD'), []);
+  const wfTo = useMemo(() => dayjs().endOf('month').add(14, 'day').format('YYYY-MM-DD'), []);
+  const workflowAssignmentsQ = useQuery({ queryKey: ['schedules', 'WORKFLOW_SCOPE', branchId, wfFrom, wfTo], queryFn: () => api.list<ScheduleAssignmentItem>(`/admin/schedules?page=1&per_page=300&from_date=${wfFrom}&to_date=${wfTo}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`), enabled: section === 'workflows', staleTime: 20_000 });
+  const weekLeavesQ = useQuery({ queryKey: ['leave-requests-matrix', branchId, dateRangeParams.from, dateRangeParams.to], queryFn: () => api.list<Record<string, unknown>>(`/admin/leave-requests?page=1&per_page=200&lite=1&from_date=${dateRangeParams.from}&to_date=${dateRangeParams.to}${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`), enabled: section === 'schedules' && viewMode === 'WEEK_MATRIX' && Boolean(dateRangeParams.from), staleTime: 30_000, placeholderData: (prev) => prev });
   const weekOffRequests = useMemo<MatrixOffRequest[]>(() => (weekLeavesQ.data?.data ?? []).map((l) => ({ id: String(l.id || ''), employeeId: String(l.employeeId || l.employee_id || ''), employeeCode: String(l.employeeCode || ''), employeeName: String(l.employeeName || 'Nhân sự'), leaveDate: String(l.leave_date || ''), shiftCode: String(l.shift_code || ''), status: String(l.status || ''), statusLabel: String(l.statusLabel || ''), reason: String(l.reason || '') })), [weekLeavesQ.data]);
 
   const handleManualRefresh = async () => {
@@ -117,6 +105,7 @@ function SchedulesView() {
   const deleteSingle = useMutation({
     mutationFn: (r: ScheduleAssignmentItem) => api.delete(`/admin/schedules/${r.id}`, { version: r.version }),
     onSuccess: () => { message.success('Đã xóa phân công ca làm việc'); ['schedules', 'attendance-sessions', 'attendance-sessions-count', 'payroll-periods', 'payroll-snapshots', 'payroll-reconcile'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); },
+    onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Xóa phân công ca thất bại'),
   });
 
   const { bulkActions, promptPublishShifts, publishing, decisionModalElement } = useScheduleBulkActions({ canEdit });
@@ -162,13 +151,20 @@ function SchedulesView() {
               </Space>
             }
             onExportExcel={async () => {
-              if (viewMode === 'ATTENDANCE') {
-                const res = await api.list<AttendanceEventRow>(`/admin/attendance/sessions?page=1&per_page=100${branchId !== 'ALL' ? `&branch_id=${branchId}` : ''}`);
-                exportAttendanceEventsExcel(res.data);
-              } else exportScheduleExcel(items);
+              try {
+                if (viewMode === 'ATTENDANCE') {
+                  const sp = new URLSearchParams({ page: '1', per_page: '200' });
+                  if (branchId !== 'ALL') sp.set('branch_id', branchId);
+                  if (shiftCode !== 'ALL') sp.set('shift_code', shiftCode);
+                  if (status !== 'ALL') sp.set('status', status);
+                  if (q.trim()) sp.set('q', q.trim());
+                  const res = await api.list<AttendanceEventRow>(`/admin/attendance/sessions?${sp}`);
+                  exportAttendanceEventsExcel(res.data);
+                } else exportScheduleExcel(items);
+              } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xuất Excel thất bại'); }
             }}
             onRefresh={handleManualRefresh}
-            refreshing={manualRefreshing || query.isFetching}
+            refreshing={manualRefreshing}
             primaryActionLabel={canEdit ? 'Phân ca mới' : undefined}
             onPrimaryAction={canEdit ? () => { setEditingRow(null); setPresetDate(undefined); setPresetShift(undefined); setPresetEmpId(undefined); setModalOpen(true); } : undefined}
           />
@@ -208,7 +204,7 @@ function SchedulesView() {
           {decisionModalElement}
         </>
       ) : (
-        <ScheduleWorkflowsTabs employees={employeeOptions} assignments={items} />
+        <ScheduleWorkflowsTabs employees={employeeOptions} assignments={workflowAssignmentsQ.data?.data ?? items} />
       )}
     </>
   );

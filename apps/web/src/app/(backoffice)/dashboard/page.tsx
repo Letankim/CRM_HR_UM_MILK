@@ -10,7 +10,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import { ROLE_LABELS, type Health } from '@umbm/shared';
-import { api } from '@/lib/api';
+import { api, ApiClientError } from '@/lib/api';
 import { useCan, useMe } from '@/lib/auth';
 import { PageHeader } from '@/ui/PageHeader';
 import { StatusTag } from '@/ui/StatusTag';
@@ -59,7 +59,7 @@ export default function DashboardPage() {
       if (healthFresh) qc.setQueryData(['integrations', 'health'], healthFresh);
       await qc.invalidateQueries({ predicate: (q) => !['dashboard-employees'].includes(String(q.queryKey[0])) && !(q.queryKey[0] === 'accounts' && q.queryKey[1] === 'all') && !(q.queryKey[0] === 'integrations' && q.queryKey[1] === 'health') });
       message.success('Đã cập nhật số liệu tổng quan mới nhất');
-    } finally { hide(); setRefreshing(false); }
+    } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Cập nhật số liệu tổng quan thất bại'); } finally { hide(); setRefreshing(false); }
   };
 
   const countAcc = (s: string) => accounts.data?.data.filter((a) => a.status === s).length ?? 0;
@@ -183,7 +183,7 @@ export default function DashboardPage() {
             stageFilter={stageFilter}
             periodFilter={periodFilter}
             pendingAccountsCount={countAcc('PENDING_ACTIVATION')}
-            deadLettersCount={health.data?.checks?.deadLetters?.status === 'ok' ? 0 : 1}
+            deadLettersCount={!can('integration.read') || health.isLoading || !health.data ? 0 : (health.data.checks?.deadLetters?.status === 'ok' ? 0 : 1)}
           />
 
           <HrStoreOperationsReportCard branchFilter={branchFilter} periodFilter={periodFilter} />
@@ -203,7 +203,7 @@ export default function DashboardPage() {
               <Descriptions size="small" bordered column={2}>
                 <Descriptions.Item label="Người dùng hiện tại">{me.user.displayName} (@{me.user.username})</Descriptions.Item>
                 <Descriptions.Item label="Vai trò đảm nhiệm"><Tag color="blue" style={{ borderRadius: 2 }}>{ROLE_LABELS[me.user.role]}</Tag></Descriptions.Item>
-                <Descriptions.Item label="Phạm vi chi nhánh">{me.user.branchScope === 'ALL' ? 'Toàn chuỗi (4 chi nhánh)' : `${me.user.branchScope.length} chi nhánh được phân công`}</Descriptions.Item>
+                <Descriptions.Item label="Phạm vi chi nhánh">{me.user.branchScope === 'ALL' ? `Toàn chuỗi (${branches.data?.meta.pagination.total ?? branches.data?.data.length ?? 0} chi nhánh)` : `${me.user.branchScope.length} chi nhánh được phân công`}</Descriptions.Item>
                 <Descriptions.Item label="Trạng thái tài khoản"><StatusTag value={me.user.status} /></Descriptions.Item>
               </Descriptions>
             </Card>

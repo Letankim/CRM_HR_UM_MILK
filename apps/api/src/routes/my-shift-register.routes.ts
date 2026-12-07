@@ -120,7 +120,7 @@ export function registerMyShiftRegisterRoute(app: FastifyInstance, ctx: AppConte
     }, body.work_date, user.id);
     queueShiftRegisteredEmail(ctx, created, user.id);
     const reqAudit = auditContext(request);
-    emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'SHIFT_APPROVED', message: `${emp.full_name} đăng ký thêm ca ngày ${vi(created.work_date)}${pullNote}`, actorId: user.id });
+    emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'SHIFT_REGISTERED', message: `${emp.full_name} đăng ký thêm ca ngày ${vi(created.work_date)}${pullNote}`, actorId: user.id });
     await runBackgroundSideEffect(async () => {
       await recalculateOpenPeriods(ctx, user.id);
       await ensureSyncedNotifications(ctx);

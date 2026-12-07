@@ -142,7 +142,7 @@ export function ScheduleFormModal({
     }
   }, [open, editing, presetDate, presetShiftCode, presetEmployeeId]);
 
-  const invalidateAll = () => ['schedules', 'attendance-sessions', 'attendance-sessions-count', 'attendance-all', 'my-attendance', 'nv-attendance', 'nv-schedules', 'payroll-periods', 'payroll-snapshots', 'payroll-reconcile'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const invalidateAll = () => ['schedules', 'attendance-sessions', 'attendance-sessions-count', 'attendance-all', 'my-attendance', 'nv-attendance', 'payroll-periods', 'payroll-snapshots', 'payroll-reconcile'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
 
   const saveMutation = useMutation({
     mutationFn: (values: ScheduleFormValues) => editing ? api.put(`/admin/schedules/${editing.id}`, isApprovedNonDraft ? { version: editing.version, note: values.note ?? '' } : { ...values, employee_id: editing.employeeId, version: editing.version }) : api.post('/admin/schedules', values),
@@ -175,8 +175,8 @@ export function ScheduleFormModal({
               {editing && onViewAttendance && canViewShiftAttendanceDetail(editing) && <Button type="primary" ghost icon={<EyeOutlined />} onClick={() => onViewAttendance(editing)}>Điểm danh</Button>}
               {isEditingAbsent && <Button danger icon={<FileAddOutlined />} onClick={() => setQuickAdjOpen(true)}>Tạo phiếu bổ sung công</Button>}
               {isApprovedNonDraft && <GuardButton type="primary" icon={<SaveOutlined />} perms={['schedule.propose', 'schedule.publish']} allowed={canModifyShift} loading={saveMutation.isPending} onClick={() => saveMutation.mutate(form.getFieldsValue())}>Lưu ghi chú</GuardButton>}
-              {canEditFields && editing?.status === 'DRAFT' && <GuardButton type="primary" icon={<CheckOutlined />} perms={['schedule.propose', 'schedule.publish']} allowed={canEditFields} loading={saveMutation.isPending} onClick={async () => { const vals = await form.validateFields(); saveMutation.mutate({ ...vals, status: 'PUBLISHED' }); }}>Duyệt &amp; Phát hành ca</GuardButton>}
-              {canEditFields && <GuardButton type={editing?.status === 'DRAFT' ? 'default' : 'primary'} icon={editing ? <SaveOutlined /> : <CheckOutlined />} perms={['schedule.propose', 'schedule.publish']} allowed={canEditFields} loading={saveMutation.isPending} onClick={async () => saveMutation.mutate(await form.validateFields())}>{editing ? 'Lưu cập nhật' : 'Xác nhận phân ca'}</GuardButton>}
+              {canEditFields && editing?.status === 'DRAFT' && <GuardButton type="primary" icon={<CheckOutlined />} perms={['schedule.propose', 'schedule.publish']} allowed={canEditFields} loading={saveMutation.isPending} onClick={async () => { try { const vals = await form.validateFields(); saveMutation.mutate({ ...vals, status: 'PUBLISHED' }); } catch { /* invalid */ } }}>Duyệt &amp; Phát hành ca</GuardButton>}
+              {canEditFields && <GuardButton type={editing?.status === 'DRAFT' ? 'default' : 'primary'} icon={editing ? <SaveOutlined /> : <CheckOutlined />} perms={['schedule.propose', 'schedule.publish']} allowed={canEditFields} loading={saveMutation.isPending} onClick={async () => { try { saveMutation.mutate(await form.validateFields()); } catch { /* invalid */ } }}>{editing ? 'Lưu cập nhật' : 'Xác nhận phân ca'}</GuardButton>}
             </Space>
           </Flex>
         ) : (
@@ -196,7 +196,7 @@ export function ScheduleFormModal({
       {isEditingAbsent && <Alert type="error" showIcon style={{ marginTop: 8, marginBottom: 8 }} message="Ca làm việc này đang ở trạng thái Vắng mặt (Cần bổ sung công). Bạn có thể tạo phiếu bổ sung công trực tiếp từ chi tiết ca này." action={<Button size="small" type="primary" danger icon={<FileAddOutlined />} onClick={() => setQuickAdjOpen(true)}>Tạo phiếu bổ sung công</Button>} />}
       <Form<ScheduleFormValues> form={form} layout="vertical" disabled={!canModifyShift} style={{ marginTop: 12 }} onValuesChange={(changed) => { clearChangedFieldErrors(form, changed); if (changed.shift_code && hoursMap[changed.shift_code]) form.setFieldValue('scheduled_hours', hoursMap[changed.shift_code]); }}>
         <Form.Item name="employee_id" label="Nhân sự phân công" rules={[{ required: true, message: 'Vui lòng chọn nhân sự' }]}>
-          <Select showSearch disabled={Boolean(editing) || !canEditFields} options={employeeSelectOptions} loading={!editing && empSelect.loading} onSearch={editing ? undefined : empSelect.onSearch} filterOption={editing ? undefined : empSelect.filterOption} onDropdownVisibleChange={editing ? undefined : empSelect.onDropdownVisibleChange} placeholder="Tìm và chọn nhân sự phân công..." />
+          <Select showSearch disabled={Boolean(editing) || !canEditFields} options={employeeSelectOptions} loading={!editing && empSelect.loading} onSearch={editing ? undefined : empSelect.onSearch} filterOption={editing ? undefined : empSelect.filterOption} onOpenChange={editing ? undefined : empSelect.onOpenChange} placeholder="Tìm và chọn nhân sự phân công..." />
         </Form.Item>
         <Row gutter={12}>
           <Col span={12}><Form.Item name="work_date" label="Ngày làm việc" rules={[{ required: true }]}><DateStringPicker disabled={!canEditFields} minDate={todayStr} /></Form.Item></Col>

@@ -32,6 +32,7 @@ function PayrollView() {
   const [editingItem, setEditingItem] = useState<PayrollItemRow | null>(null), [payslipSnap, setPayslipSnap] = useState<PayrollSnapshotItem | null>(null);
   const [revPage, setRevPage] = useState(1), [revPerPage, setRevPerPage] = useState(12);
   const [perPageNum, setPerPageNum] = useState(1), [perPageSize, setPerPageSize] = useState(12);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   const periodsQuery = useQuery({ queryKey: ['payroll-periods'], queryFn: () => api.get<PayPeriodRow[]>('/admin/payroll/periods?per_page=100') });
   const periods = periodsQuery.data ?? [];
@@ -66,14 +67,21 @@ function PayrollView() {
 
   const isLocked = !!currentPeriod && currentPeriod.status !== 'DRAFT' && currentPeriod.status !== 'RECONCILE';
   const refreshAll = async () => {
-    if (currentPeriod) await api.get(`/admin/payroll/periods/${currentPeriod.id}/snapshots?refresh=1`).catch(() => null);
-    ['payroll-periods', 'payroll-periods-report', 'payroll-snapshots', 'payroll-reconcile', 'payroll-items', 'payroll-revenue-inputs', 'salary-profiles', 'payroll-finance-signature'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] }));
-    message.success('Đã đồng bộ và cập nhật dữ liệu bảng lương & đối soát công mới nhất');
+    setManualRefreshing(true);
+    try {
+      if (currentPeriod) await api.get(`/admin/payroll/periods/${currentPeriod.id}/snapshots?refresh=1`);
+      await Promise.all(['payroll-periods', 'payroll-periods-report', 'payroll-snapshots', 'payroll-reconcile', 'payroll-items', 'payroll-revenue-inputs', 'salary-profiles', 'payroll-finance-signature'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      message.success('Đã đồng bộ và cập nhật dữ liệu bảng lương & đối soát công mới nhất');
+    } catch (e) {
+      message.error(e instanceof ApiClientError ? e.message : 'Đồng bộ dữ liệu bảng lương thất bại');
+    } finally { setManualRefreshing(false); }
   };
   const handleExportSheet = async () => {
     if (!currentPeriod) return;
-    const res = await api.get<{ period: PayPeriodRow; snapshots: PayrollSnapshotItem[] }>(`/admin/payroll/periods/${currentPeriod.id}/snapshots?page=1&per_page=500`);
-    exportPayrollSheet(currentPeriod, res.snapshots);
+    try {
+      const res = await api.get<{ period: PayPeriodRow; snapshots: PayrollSnapshotItem[] }>(`/admin/payroll/periods/${currentPeriod.id}/snapshots?page=1&per_page=500`);
+      exportPayrollSheet(currentPeriod, res.snapshots);
+    } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xuất bảng lương Excel thất bại'); }
   };
 
   return (
@@ -114,7 +122,7 @@ function PayrollView() {
                 {canManage && (tab === 'SHEET' || tab === 'ITEMS') && currentPeriod && !isLocked && (
                   <Button icon={<GiftOutlined />} onClick={() => { setEditingItem(null); setItemModalOpen(true); }}>Thêm Thưởng / Phụ cấp</Button>
                 )}
-                <Button icon={<ReloadOutlined />} loading={periodsQuery.isFetching || revInputsQuery.isFetching} onClick={refreshAll}>Làm mới</Button>
+                <Button icon={<ReloadOutlined />} loading={manualRefreshing} onClick={refreshAll}>Làm mới</Button>
                 {canManage && <Button type={tab === 'REPORTS' ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => setPeriodModalOpen(true)}>Tạo kỳ lương mới</Button>}
               </>
             )}
@@ -146,7 +154,7 @@ function PayrollView() {
                   <Table
                     size="small" rowKey="id" onRow={(r) => buildClickableRowProps(r, (item) => showDetail('revenueInput', item))}
                     pagination={{ current: revPage, pageSize: revPerPage, total: revInputsQuery.data?.meta.pagination.total ?? 0, showSizeChanger: true, pageSizeOptions: ['10', '12', '15', '20', '50', '100'], showTotal: (t) => `Tổng ${t} bản ghi`, onChange: (p, ps) => { setRevPage(ps !== revPerPage ? 1 : p); setRevPerPage(ps); } }}
-                    loading={revInputsQuery.isLoading || revInputsQuery.isFetching} dataSource={revInputsQuery.data?.data ?? []}
+                    loading={revInputsQuery.isLoading || (revInputsQuery.isFetching && !revInputsQuery.data) || manualRefreshing} dataSource={revInputsQuery.data?.data ?? []}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có dữ liệu đối chiếu doanh thu. Nhấn 'Nhập Doanh thu đối chiếu' để thêm báo cáo." /> }}
                     columns={[
                       { title: 'Kỳ lương đối chiếu', dataIndex: 'periodName', render: (v: string) => <strong>{v || 'Kỳ lương hiện hành'}</strong> },
@@ -166,7 +174,7 @@ function PayrollView() {
                   <Table<PayPeriodRow>
                     size="small" rowKey="id" onRow={(r) => buildClickableRowProps(r, (item) => showDetail('payPeriod', item))}
                     pagination={{ current: perPageNum, pageSize: perPageSize, total: periodsReportQuery.data?.meta.pagination.total ?? periods.length, showSizeChanger: true, pageSizeOptions: ['10', '12', '15', '20', '50', '100'], showTotal: (t) => `Tổng ${t} kỳ lương`, onChange: (p, ps) => { setPerPageNum(ps !== perPageSize ? 1 : p); setPerPageSize(ps); } }}
-                    loading={periodsReportQuery.isLoading || periodsReportQuery.isFetching} dataSource={periodsReportQuery.data?.data ?? periods}
+                    loading={periodsReportQuery.isLoading || (periodsReportQuery.isFetching && !periodsReportQuery.data) || manualRefreshing} dataSource={periodsReportQuery.data?.data ?? periods}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có kỳ lương nào. Hãy thiết lập hồ sơ lương cho nhân sự, sau đó tạo kỳ lương mới." /> }}
                     columns={[
                       { title: 'Mã kỳ', dataIndex: 'period_code', width: 140, render: (v: string) => <Tag color="geekblue">{v}</Tag> },

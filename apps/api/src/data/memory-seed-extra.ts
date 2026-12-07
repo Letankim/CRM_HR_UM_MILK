@@ -74,7 +74,7 @@ export function seedExtraTables(gw: InMemorySheetsGateway, ctx: { cn1: string; e
   gw.seed(MEMORY_IDS.ATTENDANCE, 'ATTENDANCE_ADJUSTMENTS', [[...adjH], row(adjH, { ...sys(), adjustment_code: 'ADJ-0001', event_id: evId, assignment_id: ctx.assign1Id, employee_id: ctx.emp1Id, branch_id: ctx.cn1, work_date: '2026-10-24', shift_code: 'CA_SANG', kind: 'FORGOT_CHECK_OUT', requested_time: '12:02', requested_check_in_at: '06:55', requested_check_out_at: '12:02', requested_hours: 5, reason: 'Quên bấm check-out lúc hết ca do đông khách', evidence_file_id: '', exception_source: 'EMPLOYEE', status: 'PENDING', store_confirmed_by: '', store_confirmed_at: '', store_note: '', hr_decision: 'PENDING', decided_by: '', decision_reason: '', decided_at: '', record_id: '', applied_to_record: false })]);
 
   const notifH = SPREADSHEETS.COMMS.tabs.NOTIFICATIONS;
-  gw.seed(MEMORY_IDS.COMMS, 'NOTIFICATIONS', [[...notifH], row(notifH, { ...sys(), recipient_user_id: 'ALL', recipient_role: 'ALL', branch_id: 'ALL', category: 'ACCOUNT', title: '1 nhân sự thử việc mới đang chờ kích hoạt tài khoản', body: 'Nhân sự Bùi Thị Mới (NV0003) đã được HR tiếp nhận, chờ Admin kích hoạt.', link: '/admin/accounts', severity: 'WARNING', read_at: '', entity_type: 'USERS', entity_id: 'NV0003' })]);
+  gw.seed(MEMORY_IDS.COMMS, 'NOTIFICATIONS', [[...notifH], row(notifH, { ...sys(), recipient_user_id: '', recipient_role: 'ADMIN', branch_id: 'ALL', category: 'ACCOUNT', title: '1 nhân sự thử việc mới đang chờ kích hoạt tài khoản', body: 'Nhân sự Bùi Thị Mới (NV0003) đã được HR tiếp nhận, chờ Admin kích hoạt.', link: '/admin/accounts', severity: 'WARNING', read_at: '', entity_type: 'USERS', entity_id: 'NV0003' })]);
 
   const campId = newId();
   const campH = SPREADSHEETS.COMMS.tabs.CAMPAIGNS;

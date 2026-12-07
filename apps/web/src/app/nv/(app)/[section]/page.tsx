@@ -3,10 +3,7 @@
 import { useEffect, useState } from 'react';
 import { notFound, useParams, useRouter } from 'next/navigation';
 import { Alert, App, Button, Card, Col, Empty, Grid, List, Row, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
-import {
-  BookOutlined, CheckCircleOutlined, ClockCircleOutlined, DollarOutlined, DownloadOutlined,
-  EyeOutlined, FileAddOutlined, FileProtectOutlined, FileTextOutlined, KeyOutlined, NotificationOutlined, PaperClipOutlined, ReloadOutlined, RightOutlined, UserOutlined,
-} from '@ant-design/icons';
+import { BookOutlined, CheckCircleOutlined, ClockCircleOutlined, DollarOutlined, DownloadOutlined, EyeOutlined, FileAddOutlined, FileProtectOutlined, FileTextOutlined, KeyOutlined, NotificationOutlined, PaperClipOutlined, ReloadOutlined, RightOutlined, UserOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { isEmployeeRole } from '@umbm/shared';
@@ -33,7 +30,7 @@ import { NotificationsCenterView } from '@/ui/components/NotificationsCenterView
 import { SelfShiftActionPanel } from '@/ui/components/SelfShiftActionPanel';
 import { buildSelfShiftOptions, cleanShiftName, pickActiveSelfShift, useCheckoutLateHours, useNowHm, type BranchPeerItem, type SelfAttendanceExtras } from '@/ui/components/self-attendance-shared';
 import { UserProfileModal } from '@/ui/components/UserProfileModal';
-import { exportAdjustmentsExcel } from '@/ui/components/workflow-bulk-helpers';
+import { exportMyShiftsExcel } from '@/ui/components/workflow-bulk-helpers';
 
 interface MyAttendanceData extends SelfAttendanceExtras {
   todayDate: string; profile: { employeeId: string; employeeCode: string; fullName: string; stage?: string };
@@ -57,17 +54,13 @@ export default function EmployeeSection() {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const session = useMe();
-  const title = SECTIONS[section];
-  if (!title) notFound();
-
+  const title = SECTIONS[section]; if (!title) notFound();
   const [adjOpen, setAdjOpen] = useState(false), [presetAdjShiftId, setPresetAdjShiftId] = useState<string | undefined>();
   const [congPeriod, setCongPeriod] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL'), [profileTab, setProfileTab] = useState<'info' | 'password' | null>(null);
   const [cameraModalKind, setCameraModalKind] = useState<'CHECK_IN' | 'CHECK_OUT' | null>(null), [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [detailEvent, setDetailEvent] = useState<AttendanceEventRow | null>(null), [detailReq, setDetailReq] = useState<ScheduleDetailTarget | null>(null);
-  const [attShiftId, setAttShiftId] = useState<string | null>(null);
-  const [viewingDoc, setViewingDoc] = useState<{ kind: 'policy' | 'announcement'; record: Record<string, unknown> } | null>(null);
-  const attPag = useClientPagination(10, 'ca');
-  const nowHm = useNowHm(), lateHours = useCheckoutLateHours();
+  const [attShiftId, setAttShiftId] = useState<string | null>(null), [viewingDoc, setViewingDoc] = useState<{ kind: 'policy' | 'announcement'; record: Record<string, unknown> } | null>(null);
+  const attPag = useClientPagination(10, 'ca'), nowHm = useNowHm(), lateHours = useCheckoutLateHours();
 
   const myQ = useQuery({ queryKey: ['my-attendance'], queryFn: () => api.get<MyAttendanceData>('/my-attendance'), enabled: !!session.data });
   const testsQ = useQuery({ queryKey: ['nv-tests'], queryFn: () => api.get<{ tests: Record<string, unknown>[]; assignments: Record<string, unknown>[]; attempts: Record<string, unknown>[] }>('/admin/tests/bank'), enabled: section === 'bai-kiem-tra' });
@@ -77,6 +70,11 @@ export default function EmployeeSection() {
     mutationFn: ({ url, body }: { url: string; body: unknown }) => api.post(url, body),
     onSuccess: () => { message.success('Đã ghi nhận điểm danh thành công'); setCameraModalKind(null); ['my-attendance', 'my-earnings', 'nv-schedules', 'nv-swaps', 'nv-attendance', 'nv-tests', 'attendance-all'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); },
     onError: (e) => { void qc.invalidateQueries({ queryKey: ['my-attendance'] }); message.error(e instanceof ApiClientError ? e.message : 'Thao tác thất bại'); },
+  });
+  const ackMut = useMutation({
+    mutationFn: (id: string) => api.post(`/announcements/${id}/ack`, {}),
+    onSuccess: () => { message.success('Đã xác nhận đã đọc bản tin'); qc.invalidateQueries({ queryKey: ['nv-comms'] }); qc.invalidateQueries({ queryKey: ['notifications'] }); },
+    onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Xác nhận đã đọc thất bại'),
   });
 
   const todayDate = myQ.data?.todayDate || dayjs().format('YYYY-MM-DD');
@@ -160,7 +158,7 @@ export default function EmployeeSection() {
                     </Space>
                     <Button size="small" type="primary" icon={<FileAddOutlined />} onClick={() => openAdjust(undefined)}>Yêu cầu bổ sung công</Button>
                   </div>
-                  <SelectableTable<Record<string, unknown>> size="small" rowKey="id" pagination={attPag} dataSource={filteredCongShifts} onRowClick={(r) => setDetailReq({ kind: 'shift', record: { ...r, employeeId: empId } })} bulkActions={[{ key: 'export', label: 'Xuất Excel đã chọn', icon: <DownloadOutlined />, onClick: (rows) => exportAdjustmentsExcel(rows) }]} columns={[{ title: 'Ngày làm', dataIndex: 'workDate', width: 110, render: (v: string) => <strong className="num">{v ? dayjs(v).format('DD/MM/YYYY') : '—'}</strong> }, { title: 'Ca & Giờ công', width: 210, render: (_, r) => <Space size={4} wrap><strong>{cleanShiftName(r.shiftLabel)}</strong><Tag color="blue" style={{ margin: 0 }}>{String(r.startAt || '07:00')}–{String(r.endAt || '12:00')} ({String(r.scheduledHours || 5)}h{Number(r.otHours || 0) > 0 ? ` + OT ${r.otHours}h` : ''})</Tag></Space> }, { title: 'Vào / Ra ca', width: 240, render: (_, r) => { const inEv = r.checkInEvent as AttendanceEventRow | null; const outEv = r.checkOutEvent as AttendanceEventRow | null; return <Space size={4} wrap>{inEv ? <><Tag color={inEv.punctualityStatus === 'LATE' ? 'volcano' : 'green'} style={{ margin: 0 }}>Vào: {String(inEv.checkTimeFormatted || '').slice(0, 5)} ({String(inEv.punctualityLabel)})</Tag>{renderLateFineInlineTag(inEv)}</> : <Tag style={{ margin: 0 }}>Chưa vào ca</Tag>}{outEv ? <Tag color={outEv.punctualityStatus === 'EARLY_LEAVE' ? 'orange' : 'green'} style={{ margin: 0 }}>Ra: {String(outEv.checkTimeFormatted || '').slice(0, 5)} ({String(outEv.punctualityLabel)})</Tag> : inEv ? <Tag color="orange" style={{ margin: 0 }}>Chưa ra ca</Tag> : null}</Space>; } }, { title: 'Trạng thái', width: 150, render: (_, r) => <Tag color={String(r.attendanceStatusColor || 'default')} style={{ margin: 0 }}>{String(r.attendanceStatusLabel || 'Chưa điểm danh')}</Tag> }, { title: 'Thao tác', width: 88, fixed: 'right', align: 'right', render: (_, r) => <RowActionButtons detailTooltip="Xem chi tiết ca công" onViewDetail={() => setDetailReq({ kind: 'shift', record: { ...r, employeeId: empId } })} /> }]} />
+                  <SelectableTable<Record<string, unknown>> size="small" rowKey="id" pagination={attPag} dataSource={filteredCongShifts} onRowClick={(r) => setDetailReq({ kind: 'shift', record: { ...r, employeeId: empId } })} bulkActions={[{ key: 'export', label: 'Xuất Excel đã chọn', icon: <DownloadOutlined />, onClick: (rows) => exportMyShiftsExcel(rows) }]} columns={[{ title: 'Ngày làm', dataIndex: 'workDate', width: 110, render: (v: string) => <strong className="num">{v ? dayjs(v).format('DD/MM/YYYY') : '—'}</strong> }, { title: 'Ca & Giờ công', width: 210, render: (_, r) => <Space size={4} wrap><strong>{cleanShiftName(r.shiftLabel)}</strong><Tag color="blue" style={{ margin: 0 }}>{String(r.startAt || '07:00')}–{String(r.endAt || '12:00')} ({String(r.scheduledHours || 5)}h{Number(r.otHours || 0) > 0 ? ` + OT ${r.otHours}h` : ''})</Tag></Space> }, { title: 'Vào / Ra ca', width: 240, render: (_, r) => { const inEv = r.checkInEvent as AttendanceEventRow | null; const outEv = r.checkOutEvent as AttendanceEventRow | null; return <Space size={4} wrap>{inEv ? <><Tag color={inEv.punctualityStatus === 'LATE' ? 'volcano' : 'green'} style={{ margin: 0 }}>Vào: {String(inEv.checkTimeFormatted || '').slice(0, 5)} ({String(inEv.punctualityLabel)})</Tag>{renderLateFineInlineTag(inEv)}</> : <Tag style={{ margin: 0 }}>Chưa vào ca</Tag>}{outEv ? <Tag color={outEv.punctualityStatus === 'EARLY_LEAVE' ? 'orange' : 'green'} style={{ margin: 0 }}>Ra: {String(outEv.checkTimeFormatted || '').slice(0, 5)} ({String(outEv.punctualityLabel)})</Tag> : inEv ? <Tag color="orange" style={{ margin: 0 }}>Chưa ra ca</Tag> : null}</Space>; } }, { title: 'Trạng thái', width: 150, render: (_, r) => <Tag color={String(r.attendanceStatusColor || 'default')} style={{ margin: 0 }}>{String(r.attendanceStatusLabel || 'Chưa điểm danh')}</Tag> }, { title: 'Thao tác', width: 88, fixed: 'right', align: 'right', render: (_, r) => <RowActionButtons detailTooltip="Xem chi tiết ca công" onViewDetail={() => setDetailReq({ kind: 'shift', record: { ...r, employeeId: empId } })} /> }]} />
                 </>
               ),
             },
@@ -183,7 +181,7 @@ export default function EmployeeSection() {
           <Tabs items={[
             { key: 'announcements', label: <span><NotificationOutlined /> Bản tin Truyền thông Nội bộ ({(commsQ.data?.announcements ?? []).length})</span>, children: (commsQ.data?.announcements ?? []).length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có bản tin truyền thông nội bộ nào mới" /> : (
               <List size="small" bordered dataSource={commsQ.data?.announcements ?? []} renderItem={(a) => (
-                <List.Item extra={<Space size={4}>{Boolean(a.cta_label && a.cta_link) && <Button size="small" type="primary" onClick={() => router.push(String(a.cta_link))}>{String(a.cta_label)}</Button>}<Button size="small" icon={<CheckCircleOutlined />} onClick={() => postMut.mutate({ url: `/announcements/${a.id}/ack`, body: {} })}>Đã đọc</Button><Tooltip title="Xem chi tiết bản tin"><Button size="small" icon={<EyeOutlined />} onClick={() => setViewingDoc({ kind: 'announcement', record: a })} /></Tooltip></Space>}>
+                <List.Item extra={<Space size={4}>{Boolean(a.cta_label && a.cta_link) && <Button size="small" type="primary" onClick={() => router.push(String(a.cta_link))}>{String(a.cta_label)}</Button>}<Button size="small" icon={<CheckCircleOutlined />} loading={ackMut.isPending && ackMut.variables === String(a.id)} onClick={() => ackMut.mutate(String(a.id))}>Đã đọc</Button><Tooltip title="Xem chi tiết bản tin"><Button size="small" icon={<EyeOutlined />} onClick={() => setViewingDoc({ kind: 'announcement', record: a })} /></Tooltip></Space>}>
                   <List.Item.Meta title={<div style={{ lineHeight: 1.45 }}><Tag color="geekblue" style={{ margin: '0 6px 2px 0', verticalAlign: 'text-top' }}>{String(a.code || a.announcement_code || 'BẢN TIN')}</Tag><Tag color={a.priority === 'URGENT' || a.priority === 'HIGH' ? 'red' : 'blue'} style={{ margin: '0 6px 2px 0', verticalAlign: 'text-top' }}>{a.priority === 'URGENT' ? 'Khẩn cấp' : a.priority === 'HIGH' ? 'Quan trọng' : 'Thông thường'}</Tag><Typography.Link strong onClick={() => setViewingDoc({ kind: 'announcement', record: a })}>{String(a.title)}</Typography.Link>{Array.isArray(a.mediaAttachments) && a.mediaAttachments.length > 0 && <Tag color="cyan" icon={<PaperClipOutlined />} style={{ margin: '0 0 2px 6px', verticalAlign: 'text-top' }}>{a.mediaAttachments.length} đính kèm</Tag>}</div>} description={<div><div>{String(a.summary || '')}</div>{a.sent_at ? <div style={{ fontSize: 11, color: BRAND.textSecondary, marginTop: 2 }}>Phát hành lúc: {dayjs(String(a.sent_at)).format('HH:mm DD/MM/YYYY')}</div> : null}</div>} />
                 </List.Item>
               )} />
@@ -191,7 +189,7 @@ export default function EmployeeSection() {
             { key: 'policies', label: <span><FileProtectOutlined /> Chính sách &amp; Quy định Công ty ({(commsQ.data?.policies ?? []).length})</span>, children: (commsQ.data?.policies ?? []).length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có chính sách quy định nào được phổ biến" /> : (
               <List size="small" bordered dataSource={commsQ.data?.policies ?? []} renderItem={(p) => { const polVal = String(p.value_json ?? p.value ?? '').trim(); return (
                 <List.Item extra={<Tooltip title="Xem chi tiết chính sách"><Button size="small" icon={<EyeOutlined />} onClick={() => setViewingDoc({ kind: 'policy', record: p })} /></Tooltip>}>
-                  <List.Item.Meta title={<div style={{ lineHeight: 1.45 }}><Tag color="blue" style={{ margin: '0 6px 2px 0', verticalAlign: 'text-top' }}>{POLICY_CATEGORY_LABELS[String(p.category || 'GENERAL')] ?? String(p.category || 'Quy định chung')}</Tag><Typography.Link strong onClick={() => setViewingDoc({ kind: 'policy', record: p })}>{String(p.title || p.description || p.key)}</Typography.Link>{Boolean(polVal && polVal !== 'undefined') && <Tag color="cyan" style={{ margin: '0 0 2px 6px', verticalAlign: 'text-top' }}>{polVal}</Tag>}</div>} description={<div style={{ fontSize: 12, color: BRAND.textSecondary }}>Phiên bản {String(p.policy_version || 'v5.1')} · Hiệu lực từ {String(p.effective_from || '—')} · Ban hành bởi {String(p.creatorName || p.approved_by || 'Hệ thống')}</div>} />
+                  <List.Item.Meta title={<div style={{ lineHeight: 1.45 }}><Tag color="blue" style={{ margin: '0 6px 2px 0', verticalAlign: 'text-top' }}>{POLICY_CATEGORY_LABELS[String(p.category || '')] ?? 'Quy định chung'}</Tag><Typography.Link strong onClick={() => setViewingDoc({ kind: 'policy', record: p })}>{String(p.title || p.description || 'Chính sách công ty')}</Typography.Link>{Boolean(polVal && polVal !== 'undefined') && <Tag color="cyan" style={{ margin: '0 0 2px 6px', verticalAlign: 'text-top' }}>{polVal}</Tag>}</div>} description={<div style={{ fontSize: 12, color: BRAND.textSecondary }}>Phiên bản {String(p.policy_version || 'v5.1')} · Hiệu lực từ {String(p.effective_from || '—')} · Ban hành bởi {String(p.creatorName || p.approved_by || 'Hệ thống')}</div>} />
                 </List.Item>
               ); }} />
             ) },

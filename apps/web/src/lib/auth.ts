@@ -16,7 +16,7 @@ export function canAccessPath(user: PublicUser, pathname: string, section?: stri
   const path = cleanPath || pathname;
 
   if (path === '/nv' || path.startsWith('/nv/')) {
-    return user.role !== 'MKT';
+    return isEmployeeRole(user.role) || user.permissions.includes('self.attendance');
   }
   if (isEmployeeRole(user.role)) return false;
 

@@ -80,7 +80,7 @@ export function ForcePinChangeModal({ app }: ForcePinChangeModalProps) {
       centered
       destroyOnHidden
       width={440}
-      zIndex={1100}
+      zIndex={1000}
       styles={{
         header: { paddingBottom: 12, marginBottom: 14, borderBottom: '1px solid #E5E7EB' },
         body: { paddingTop: 0 },

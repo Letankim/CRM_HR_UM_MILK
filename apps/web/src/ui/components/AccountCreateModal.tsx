@@ -99,13 +99,8 @@ export function AccountCreateModal({ open, editing, onClose }: AccountCreateModa
     } else message.info(`Thông tin trên biểu mẫu tài khoản đã khớp với hồ sơ ${emp.employeeCode}`);
   };
 
-  const liveDiffs = useMemo(
-    () => (fetchedEmp && watchedEmpId ? computeEmployeeToAccountDiffs(fetchedEmp, watchedAll, branchOptions, !!editing) : []),
-    [fetchedEmp, watchedEmpId, watchedAll, branchOptions, editing],
-  );
-  const liveWarning = fetchedEmp?.username && fetchedEmp.username !== editing?.username
-    ? `Hồ sơ ${fetchedEmp.employeeCode} hiện đang gắn với tài khoản @${fetchedEmp.username}.`
-    : null;
+  const liveDiffs = useMemo(() => (fetchedEmp && watchedEmpId ? computeEmployeeToAccountDiffs(fetchedEmp, watchedAll, branchOptions, !!editing) : []), [fetchedEmp, watchedEmpId, watchedAll, branchOptions, editing]);
+  const liveWarning = fetchedEmp?.username && fetchedEmp.username !== editing?.username ? `Hồ sơ ${fetchedEmp.employeeCode} hiện đang gắn với tài khoản @${fetchedEmp.username}.` : null;
 
   const saveMutation = useMutation({
     mutationFn: (values: AccountFormValues) =>
@@ -123,25 +118,19 @@ export function AccountCreateModal({ open, editing, onClose }: AccountCreateModa
       ['accounts', 'account-audit-history', 'employees', 'branches', 'schedules', 'me', 'integrations'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
       onClose();
     },
-    onError: (err) => {
-      message.error(
-        applyApiFormErrors(form, err, {
-          fallbackMessage: 'Không thể lưu tài khoản, vui lòng thử lại',
-          onFieldTabSwitch: (_, f) => {
-            if (['employee_id', 'branch_scope'].includes(f)) setActiveTab('link');
-            else if (f === 'extra_permissions') setActiveTab('permissions');
-            else setActiveTab('login');
-          },
-        }),
-      );
-    },
+    onError: (err) => message.error(applyApiFormErrors(form, err, { fallbackMessage: 'Không thể lưu tài khoản, vui lòng thử lại', onFieldTabSwitch: (_, f) => setActiveTab(['employee_id', 'branch_scope'].includes(f) ? 'link' : f === 'extra_permissions' ? 'permissions' : 'login') })),
   });
 
   return (
     <Modal
       title={editing ? `Chỉnh sửa Tài khoản & Phân quyền — @${editing.username}` : 'Thêm Tài khoản Hệ thống Mới'}
       open={open} onCancel={onClose} width="72vw" forceRender confirmLoading={saveMutation.isPending}
-      onOk={async () => saveMutation.mutate(await form.validateFields())}
+      onOk={async () => {
+        try { saveMutation.mutate(await form.validateFields()); } catch (err: unknown) {
+          const f = String((err as { errorFields?: { name: (string | number)[] }[] })?.errorFields?.[0]?.name?.[0] ?? '');
+          setActiveTab(['employee_id', 'branch_scope'].includes(f) ? 'link' : f === 'extra_permissions' ? 'permissions' : 'login');
+        }
+      }}
       okText={editing ? 'Lưu cập nhật' : 'Tạo tài khoản'} cancelText="Hủy bỏ"
       okButtonProps={{ icon: editing ? <SaveOutlined /> : <UserAddOutlined /> }} cancelButtonProps={{ icon: <CloseOutlined /> }}
     >

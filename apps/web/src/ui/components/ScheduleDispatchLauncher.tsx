@@ -27,8 +27,8 @@ export function ScheduleDispatchLauncher({ employees, assignments }: Props) {
   const [kind, setKind] = useState<PresetKind | null>(null);
   const branchesQ = useQuery({ queryKey: ['branches', 'select'], queryFn: () => api.list<{ id: string; code: string; name: string }>('/admin/branches?per_page=100') });
   const createMut = useMutation({
-    mutationFn: (body: Record<string, unknown>) => api.post('/admin/shift-swaps', body),
-    onSuccess: (_r, body) => { message.success(SUCCESS_MSG[(body.kind as PresetKind) ?? 'HR_DISPATCH']); REFRESH_KEYS.forEach((k) => qc.invalidateQueries({ queryKey: [k] })); },
+    mutationFn: ({ body }: { body: Record<string, unknown>; onDone?: () => void }) => api.post('/admin/shift-swaps', body),
+    onSuccess: (_r, { body, onDone }) => { onDone?.(); message.success(SUCCESS_MSG[(body.kind as PresetKind) ?? 'HR_DISPATCH']); REFRESH_KEYS.forEach((k) => qc.invalidateQueries({ queryKey: [k] })); },
     onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Không thể tạo phiếu điều phối'),
   });
   if (!can('swap.approve')) return null;
@@ -46,7 +46,7 @@ export function ScheduleDispatchLauncher({ employees, assignments }: Props) {
       <WorkflowSwapCreateModal
         open={kind !== null} presetKind={kind ?? undefined} employees={employees} assignments={assignments}
         branches={branchesQ.data?.data ?? []} submitting={createMut.isPending}
-        onClose={() => setKind(null)} onSubmit={(body) => !createMut.isPending && createMut.mutate(body)}
+        onClose={() => setKind(null)} onSubmit={(body, onDone) => !createMut.isPending && createMut.mutate({ body, onDone })}
       />
     </>
   );

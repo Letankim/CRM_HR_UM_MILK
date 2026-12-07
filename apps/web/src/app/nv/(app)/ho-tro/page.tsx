@@ -136,6 +136,13 @@ export default function EmployeeSupportTicketsPage() {
           ) : (
             <List
               dataSource={items}
+              pagination={{
+                current: page,
+                pageSize: perPage,
+                total: meta?.pagination.total ?? items.length,
+                size: 'small',
+                onChange: (p, ps) => { setPage(p); setPerPage(ps); },
+              }}
               renderItem={(t) => (
                 <List.Item style={{ padding: '10px 12px', cursor: 'pointer' }} onClick={() => setDetailId(t.id)}>
                   <div style={{ width: '100%', minWidth: 0 }}>
