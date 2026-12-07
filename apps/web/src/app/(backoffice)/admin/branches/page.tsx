@@ -3,7 +3,7 @@
 import { App, Button, Card, Descriptions, Segmented, Space, Tabs, Tag } from 'antd';
 import { ClockCircleOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EnvironmentOutlined, IdcardOutlined, ShopOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Suspense, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { BRANCH_STATUS_OPTIONS, type BranchStatus } from '@umbm/shared';
 import { api, ApiClientError } from '@/lib/api';
 import { useCan } from '@/lib/auth';
@@ -88,7 +88,7 @@ function BranchesView() {
       }),
   });
 
-  const existingCodes = (branchesQuery.data?.data ?? []).map((b) => b.code);
+  const existingCodes = useMemo(() => (branchesQuery.data?.data ?? []).map((b) => b.code), [branchesQuery.data?.data]);
 
   return (
     <>
@@ -124,7 +124,7 @@ function BranchesView() {
             columns={columns}
             dataSource={branchesQuery.data?.data}
             meta={branchesQuery.data?.meta}
-            loading={branchesQuery.isLoading || branchesQuery.isFetching || manualRefreshing}
+            loading={branchesQuery.isLoading || (branchesQuery.isFetching && !branchesQuery.data) || manualRefreshing}
             codeExtractor={(r) => r.code}
             onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }}
             onRowClick={setViewing}

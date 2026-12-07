@@ -13,6 +13,8 @@ export interface FloatingNotifPayload {
 
 let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 let autoPromptBound = false;
+const IN_TAB_TOAST_TTL_MS = 60_000;
+const inTabToastMap = new Map<string, number>();
 const inMemoryDispatched = new Map<string, number>();
 
 export function getDesktopNotifEnabled(): boolean {
@@ -73,6 +75,23 @@ function isDuplicatePopup(notifId: string): boolean {
 export function buildNotificationCenterUrl(portal: 'backoffice' | 'employee', notifId?: string): string {
   const base = portal === 'employee' ? '/nv/thong-bao' : '/admin/notifications';
   return notifId ? `${base}?highlight=${encodeURIComponent(notifId)}` : base;
+}
+
+export function isTabVisible(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.visibilityState === 'visible';
+}
+
+export function claimInTabToast(notifId: string): boolean {
+  if (!notifId) return false;
+  const now = Date.now();
+  for (const [key, ts] of inTabToastMap.entries()) {
+    if (now - ts >= IN_TAB_TOAST_TTL_MS) inTabToastMap.delete(key);
+  }
+  const prev = inTabToastMap.get(notifId);
+  if (prev && now - prev < IN_TAB_TOAST_TTL_MS) return false;
+  inTabToastMap.set(notifId, now);
+  return true;
 }
 
 export function isUserOutsideCurrentTab(): boolean {

@@ -6,7 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server';
  * để tránh vòng lặp redirect khi access token hết hạn.
  */
 export function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl;
+  const { pathname, search } = req.nextUrl;
   const marker = req.cookies.get('umbm_s')?.value;
   const isEmployee = pathname === '/nv' || pathname.startsWith('/nv/');
   const loginUrl = isEmployee ? '/nv/login' : '/login';
@@ -25,7 +25,7 @@ export function middleware(req: NextRequest) {
 
   if (!marker) {
     const url = new URL(loginUrl, req.url);
-    if (pathname !== '/' && pathname !== '/nv') url.searchParams.set('next', pathname);
+    if (pathname !== '/' && pathname !== '/nv') url.searchParams.set('next', `${pathname}${search}`);
     return NextResponse.redirect(url);
   }
   return NextResponse.next();

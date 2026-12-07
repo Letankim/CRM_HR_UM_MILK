@@ -86,11 +86,11 @@ export function TestAssignmentFormModal({
         </Form.Item>
         {editing ? (
           <Form.Item name="employee_id" label="Nhân sự nhận đề" rules={[{ required: true, message: 'Vui lòng chọn nhân sự' }]}>
-            <Select showSearch placeholder="Tìm theo mã NV, họ tên, chi nhánh..." options={empOptions} loading={empSelect.loading} onSearch={empSelect.onSearch} filterOption={empSelect.filterOption} onDropdownVisibleChange={empSelect.onDropdownVisibleChange} />
+            <Select showSearch placeholder="Tìm theo mã NV, họ tên, chi nhánh..." options={empOptions} loading={empSelect.loading} onSearch={empSelect.onSearch} filterOption={empSelect.filterOption} onOpenChange={empSelect.onOpenChange} />
           </Form.Item>
         ) : (
           <Form.Item name="employee_ids" label="Nhân sự nhận đề" rules={[{ required: true, message: 'Chọn ít nhất 1 nhân sự' }]}>
-            <Select mode="multiple" allowClear showSearch placeholder="Tìm và chọn một hoặc nhiều nhân sự..." options={empOptions} loading={empSelect.loading} onSearch={empSelect.onSearch} filterOption={empSelect.filterOption} onDropdownVisibleChange={empSelect.onDropdownVisibleChange} />
+            <Select mode="multiple" allowClear showSearch placeholder="Tìm và chọn một hoặc nhiều nhân sự..." options={empOptions} loading={empSelect.loading} onSearch={empSelect.onSearch} filterOption={empSelect.filterOption} onOpenChange={empSelect.onOpenChange} />
           </Form.Item>
         )}
         <Row gutter={12}>

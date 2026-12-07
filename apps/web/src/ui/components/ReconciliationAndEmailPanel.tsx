@@ -49,10 +49,13 @@ export function ReconciliationAndEmailPanel({ mode }: { mode?: 'reconcile' | 'em
   const issuesPag = useClientPagination(10, 'cảnh báo');
   const emailsPag = useClientPagination(8, 'thư');
 
+  const isReconcileActive = mode ? mode === 'reconcile' : subTab === 'reconcile';
+  const isEmailActive = mode ? mode === 'email' : subTab === 'email';
+
   const reconcileQuery = useQuery({
     queryKey: ['integrations', 'reconcile'],
     queryFn: () => api.get<ReconciliationReport>('/admin/integrations/reconcile'),
-    enabled: canRead,
+    enabled: canRead && isReconcileActive,
   });
 
   const runRepair = useMutation({
@@ -62,12 +65,13 @@ export function ReconciliationAndEmailPanel({ mode }: { mode?: 'reconcile' | 'em
       qc.setQueryData(['integrations', 'reconcile'], report);
       qc.invalidateQueries({ queryKey: ['integrations', 'health'] });
     },
+    onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Quét đối soát dữ liệu thất bại'),
   });
 
   const emailPreviewQuery = useQuery({
     queryKey: ['integrations', 'email-templates', selectedTemplate],
     queryFn: () => api.get<EmailTemplateResponse>(`/admin/integrations/email-templates?template=${selectedTemplate}`),
-    enabled: canRead,
+    enabled: canRead && isEmailActive,
   });
 
   const sendEmailMut = useMutation({
@@ -105,7 +109,7 @@ export function ReconciliationAndEmailPanel({ mode }: { mode?: 'reconcile' | 'em
       title="Bộ máy Đối soát & Đồng bộ Toàn vẹn Dữ liệu"
       extra={<Button size="small" type="primary" icon={<SyncOutlined />} loading={runRepair.isPending || reconcileQuery.isFetching} onClick={() => runRepair.mutate()}>Quét &amp; Tự động sửa lỗi</Button>}
     >
-      <Spin spinning={reconcileQuery.isLoading || runRepair.isPending} tip="Đang quét đối soát dữ liệu...">
+      <Spin spinning={reconcileQuery.isLoading || (reconcileQuery.isFetching && !reconcileQuery.data) || runRepair.isPending} tip="Đang quét đối soát dữ liệu...">
         <div style={{ minHeight: 160 }}>
           {report && (
             <div>
@@ -147,7 +151,7 @@ export function ReconciliationAndEmailPanel({ mode }: { mode?: 'reconcile' | 'em
         </Space>
       }
     >
-      <Spin spinning={emailPreviewQuery.isLoading || emailPreviewQuery.isFetching} tip="Đang tải mẫu email...">
+      <Spin spinning={emailPreviewQuery.isLoading || (emailPreviewQuery.isFetching && !emailPreviewQuery.data)} tip="Đang tải mẫu email...">
         <div style={{ minHeight: 200 }}>
           {qStats && (
             <Descriptions size="small" bordered column={2} style={{ marginBottom: 10 }}>

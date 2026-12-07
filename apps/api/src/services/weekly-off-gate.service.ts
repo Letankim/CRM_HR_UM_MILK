@@ -1,7 +1,7 @@
 import { addDaysYmd, evaluateOffWindow, mondayOfWeek, type Employee, type LeaveRequest, type ShiftAssignment } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { AppError, Errors } from '../lib/errors.js';
-import { dayjs, nowIso } from '../lib/time.js';
+import { APP_TZ, dayjs, nowIso } from '../lib/time.js';
 import { resolveEmployeeBranchId } from '../routes/account-employee-sync.js';
 import { getOperationSettings } from './operations-settings.service.js';
 import { extractMonthKeyFromDate, getCachedPartitionStore, getPartitionStore, insertPartitionAwareRecord, nextPartitionCode, preloadEmployeePartitionStores, resolveTargetMonthForRecord } from './partition-write-router.js';
@@ -48,7 +48,7 @@ export function evaluateEmployeeWeeklyOffGate(ctx: AppContext, emp: Employee): W
   const message = gateLocked
     ? `Cổng đăng ký nghỉ OFF tuần ${vi(win.targetWeekStart)} – ${vi(win.targetWeekEnd)} đang mở. Bạn cần đăng ký đủ ${requiredCount} ngày OFF (hiện có ${registeredCount}/${requiredCount}) trước khi sử dụng các chức năng khác.`
     : vipWindowActive
-    ? `Bạn đang được mở cổng bù VIP đến ${dayjs(emp.vip_off_window_until).format('HH:mm DD/MM/YYYY')} cho tuần ${vi(win.targetWeekStart)} – ${vi(win.targetWeekEnd)}.`
+    ? `Bạn đang được mở cổng bù VIP đến ${dayjs(emp.vip_off_window_until).tz(APP_TZ).format('HH:mm DD/MM/YYYY')} cho tuần ${vi(win.targetWeekStart)} – ${vi(win.targetWeekEnd)}.`
     : win.message;
   return {
     gateLocked, isOpen, registeredCount, requiredCount, registeredDates,

@@ -5,6 +5,7 @@ import { CloseOutlined, CloudDownloadOutlined, DeleteOutlined, EditOutlined, Fil
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
+import { STATUS_VISUAL_MAP } from '@umbm/shared';
 import { api, ApiClientError } from '@/lib/api';
 import { useCan, useMe } from '@/lib/auth';
 import { exportToExcel } from '@/lib/export-excel';
@@ -125,15 +126,14 @@ export function SystemGovernanceAndCommsTabs({ mode = 'governance' }: { mode?: '
         pagination={{ current: polPage, pageSize: polPerPage, total: polTotal, showSizeChanger: true, pageSizeOptions: ['10', '12', '20', '50', '100'], showTotal: (t) => `Tổng ${t} chính sách`, onChange: (p, ps) => { setPolPage(ps !== polPerPage ? 1 : p); setPolPerPage(ps); } }}
         dataSource={filteredPolicies} scroll={{ x: 'max-content' }}
         bulkActions={(rows, clear) => [
-          { key: 'excel', label: 'Xuất Excel đã chọn', icon: <FileExcelOutlined />, onClick: () => exportToExcel({ fileName: 'Chinh_Sach_Da_Chon', sheetTitle: 'Chính sách đã chọn', columns: [{ header: 'Mã chính sách', render: (r) => String(r.key ?? '') }, { header: 'Nhóm quy định', render: (r) => POLICY_CATEGORY_LABELS[String(r.category)] ?? String(r.category ?? '') }, { header: 'Tên chính sách', render: (r) => String(r.description ?? '') }, { header: 'Giá trị hiệu lực', render: (r) => String(r.value_json ?? '') }, { header: 'Hiệu lực từ', render: (r) => String(r.effective_from ?? '') }], rows }) },
+          { key: 'excel', label: 'Xuất Excel đã chọn', icon: <FileExcelOutlined />, onClick: () => exportToExcel({ fileName: 'Chinh_Sach_Da_Chon', sheetTitle: 'Chính sách đã chọn', columns: [{ header: 'Nhóm quy định', render: (r) => POLICY_CATEGORY_LABELS[String(r.category)] ?? 'Quy định chung' }, { header: 'Tên chính sách', render: (r) => String(r.description ?? '') }, { header: 'Giá trị hiệu lực', render: (r) => String(r.value_json ?? '') }, { header: 'Hiệu lực từ', render: (r) => String(r.effective_from ?? '') }], rows }) },
           ...(canManagePolicies ? [
-            { key: 'broadcast', label: 'Phổ biến chính sách đã chọn', icon: <SendOutlined />, type: 'primary' as const, onClick: async () => { for (const r of rows) await api.post(`/admin/policies/${r.id}/broadcast`, {}); message.success(`Đã phổ biến ${rows.length} chính sách đã chọn`); clear(); refreshAll(); } },
-            { key: 'delete', label: 'Xóa chính sách đã chọn', icon: <DeleteOutlined />, danger: true, eligibleFilter: (r: Record<string, unknown>) => !r.is_locked_policy, onClick: (sel: Record<string, unknown>[]) => modal.confirm({ title: `Xác nhận xóa ${sel.length} chính sách đã chọn?`, okText: 'Xóa đã chọn', cancelText: 'Hủy bỏ', okButtonProps: { danger: true, icon: <DeleteOutlined /> }, cancelButtonProps: { icon: <CloseOutlined /> }, onOk: async () => { for (const r of sel) await api.delete(`/admin/policies/${r.id}`, { version: r.version, owner_override_approved: true }); message.success(`Đã xóa ${sel.length} chính sách`); clear(); refreshAll(); } }) },
+            { key: 'broadcast', label: 'Phổ biến chính sách đã chọn', icon: <SendOutlined />, type: 'primary' as const, onClick: async () => { try { for (const r of rows) await api.post(`/admin/policies/${r.id}/broadcast`, {}); message.success(`Đã phổ biến ${rows.length} chính sách đã chọn`); clear(); refreshAll(); } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Phổ biến chính sách thất bại'); } } },
+            { key: 'delete', label: 'Xóa chính sách đã chọn', icon: <DeleteOutlined />, danger: true, eligibleFilter: (r: Record<string, unknown>) => !r.is_locked_policy, onClick: (sel: Record<string, unknown>[]) => modal.confirm({ title: `Xác nhận xóa ${sel.length} chính sách đã chọn?`, okText: 'Xóa đã chọn', cancelText: 'Hủy bỏ', okButtonProps: { danger: true, icon: <DeleteOutlined /> }, cancelButtonProps: { icon: <CloseOutlined /> }, onOk: async () => { try { for (const r of sel) await api.delete(`/admin/policies/${r.id}`, { version: r.version, owner_override_approved: true }); message.success(`Đã xóa ${sel.length} chính sách`); clear(); refreshAll(); } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xóa chính sách thất bại'); } } }) },
           ] : []),
         ]}
         columns={[
-          { title: 'Mã chính sách', dataIndex: 'key', width: 165, render: (v: string) => <Tag color="geekblue">{v}</Tag> },
-          { title: 'Nhóm quy định / Bộ phận', dataIndex: 'category', width: 195, render: (v: string) => POLICY_CATEGORY_LABELS[v] ?? v },
+          { title: 'Nhóm quy định / Bộ phận', dataIndex: 'category', width: 210, render: (v: string) => <Tag color="geekblue">{POLICY_CATEGORY_LABELS[v] ?? 'Quy định chung'}</Tag> },
           { title: 'Tên chính sách / Quy định phổ biến', dataIndex: 'description', width: 340, render: (v: string, r) => <Typography.Link strong onClick={() => setViewing(r)}>{v}</Typography.Link> },
           { title: 'Giá trị hiệu lực', dataIndex: 'value_json', width: 210, render: (v: string) => <Tag color="blue">{v}</Tag> },
           { title: 'Hiệu lực & Ban hành', width: 195, render: (_, r) => <div><div className="num" style={{ fontSize: 12 }}>Từ: {String(r.effective_from || '—')}</div><div style={{ fontSize: 11, color: '#64748B' }}>Bởi: {String(r.creatorName || r.approved_by || 'Hệ thống')} {Boolean(r.isMine) && <Tag color="cyan" style={{ margin: '0 0 0 4px', fontSize: 10 }}>Của bạn</Tag>}</div></div> },
@@ -146,7 +146,7 @@ export function SystemGovernanceAndCommsTabs({ mode = 'governance' }: { mode?: '
                 menuItems={canManagePolicies && canEditItem(r) ? [
                   { key: 'broadcast', icon: <SendOutlined />, label: 'Phổ biến toàn công ty (Gửi thông báo)', onClick: () => postMut.mutate({ url: `/admin/policies/${r.id}/broadcast`, body: {} }) },
                   { key: 'edit', icon: <EditOutlined />, label: 'Chỉnh sửa chính sách', onClick: () => openEditPolicy(r) },
-                  { key: 'delete', icon: <DeleteOutlined />, danger: true, label: 'Xóa chính sách', onClick: () => modal.confirm({ title: `Xóa chính sách "${r.key}"?`, okText: 'Xác nhận xóa', cancelText: 'Hủy bỏ', okButtonProps: { danger: true, icon: <DeleteOutlined /> }, cancelButtonProps: { icon: <CloseOutlined /> }, onOk: () => delMut.mutateAsync({ url: `/admin/policies/${r.id}`, body: { version: r.version, owner_override_approved: true } }) }) },
+                  { key: 'delete', icon: <DeleteOutlined />, danger: true, label: 'Xóa chính sách', onClick: () => modal.confirm({ title: `Xóa chính sách "${String(r.description || r.title || 'này')}"?`, okText: 'Xác nhận xóa', cancelText: 'Hủy bỏ', okButtonProps: { danger: true, icon: <DeleteOutlined /> }, cancelButtonProps: { icon: <CloseOutlined /> }, onOk: () => delMut.mutateAsync({ url: `/admin/policies/${r.id}`, body: { version: r.version, owner_override_approved: true } }) }) },
                 ] : []}
               />
             ),
@@ -185,7 +185,7 @@ export function SystemGovernanceAndCommsTabs({ mode = 'governance' }: { mode?: '
         size="small" rowKey="id" loading={bkpQ.isLoading} onRowClick={setViewingBackup}
         pagination={{ current: bkpPage, pageSize: bkpPerPage, total: bkpTotal, showSizeChanger: true, pageSizeOptions: ['10', '12', '20', '50', '100'], showTotal: (t) => `Tổng ${t} bản sao lưu`, onChange: (p, ps) => { setBkpPage(ps !== bkpPerPage ? 1 : p); setBkpPerPage(ps); } }}
         dataSource={filteredBackups}
-        bulkActions={(rows) => [{ key: 'excel', label: 'Xuất Excel đã chọn', icon: <FileExcelOutlined />, onClick: () => exportToExcel({ fileName: 'Sao_Luu_Da_Chon', sheetTitle: 'Bản sao lưu đã chọn', columns: [{ header: 'Mã sao lưu', render: (r) => String(r.backup_code ?? '') }, { header: 'Loại sao lưu', render: (r) => String(r.kindLabel ?? '') }, { header: 'Thực hiện bởi', render: (r) => String(r.actorName ?? '') }, { header: 'Thời điểm', render: (r) => String(r.started_at ?? '') }, { header: 'Trạng thái', render: (r) => String(r.status ?? '') }], rows }) }]}
+        bulkActions={(rows) => [{ key: 'excel', label: 'Xuất Excel đã chọn', icon: <FileExcelOutlined />, onClick: () => exportToExcel({ fileName: 'Sao_Luu_Da_Chon', sheetTitle: 'Bản sao lưu đã chọn', columns: [{ header: 'Mã sao lưu', render: (r) => String(r.backup_code ?? '') }, { header: 'Loại sao lưu', render: (r) => String(r.kindLabel ?? '') }, { header: 'Thực hiện bởi', render: (r) => String(r.actorName ?? '') }, { header: 'Thời điểm', render: (r) => String(r.started_at ?? '') }, { header: 'Trạng thái', render: (r) => STATUS_VISUAL_MAP[String(r.status || '')]?.label ?? (r.status === 'VERIFIED' ? 'Đã kiểm chứng' : 'Thành công') }], rows }) }]}
         columns={[
           { title: 'Mã sao lưu', dataIndex: 'backup_code', width: 120, render: (v: string, r) => <Typography.Link strong onClick={() => setViewingBackup(r)}><Tag color="geekblue">{v}</Tag></Typography.Link> },
           { title: 'Loại sao lưu', dataIndex: 'kindLabel', render: (v: string, r) => <Typography.Link strong onClick={() => setViewingBackup(r)}>{v}</Typography.Link> },

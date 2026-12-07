@@ -129,18 +129,22 @@ export function queueAttendanceAdjustmentDecisionEmail(ctx: AppContext, adj: Att
 }
 
 export function queueLeaveCreatedEmail(ctx: AppContext, leave: LeaveRequest, actorId?: string) {
-  if (leave.status !== 'PENDING') return;
+  if (leave.status === 'DRAFT' || leave.status === 'CANCELLED') return;
   const emp = resolveStrictEmployeeContact(ctx, leave.employee_id);
   const branchName = ctx.db.branches.get(leave.branch_id)?.name || emp?.branchName || 'Chi nhánh';
   const recipients = resolveManagerReviewRecipients(ctx, { roles: targetManagerRoles(ctx, emp, actorId), branchId: leave.branch_id || emp?.branchId, actorId });
+  const isApproved = leave.status === 'APPROVED';
+  const subjectPrefix = isApproved ? (leave.kind === 'DOT_XUAT' ? 'Báo cáo nghỉ đột xuất đã ghi nhận' : 'Đơn đăng ký nghỉ OFF (đã duyệt tự động)') : 'Đơn xin nghỉ phép (OFF) mới chờ duyệt';
   for (const mgr of recipients) {
     ctx.email.enqueue({
       to: mgr.email, template: 'LEAVE_SWAP_DECISION',
-      subject: `${SYSTEM_CONFIG.emailSubjectPrefix} Đơn xin nghỉ phép (OFF) mới chờ duyệt (${leave.request_code})`,
+      subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${subjectPrefix} (${leave.request_code})`,
       recipientName: `${mgr.name} (${mgr.roleLabel})`, referenceCode: leave.request_code,
-      summary: `Nhân sự ${emp ? `${emp.name} (${emp.code})` : leave.employee_id} tại ${branchName} vừa gửi đơn xin nghỉ phép (OFF) ngày ${leave.leave_date} chờ phê duyệt.`,
+      summary: isApproved
+        ? `Nhân sự ${emp ? `${emp.name} (${emp.code})` : leave.employee_id} tại ${branchName} vừa gửi ${leave.kind === 'DOT_XUAT' ? 'báo cáo nghỉ đột xuất' : 'đăng ký nghỉ OFF'} ngày ${leave.leave_date} (đã tự động cập nhật lịch).`
+        : `Nhân sự ${emp ? `${emp.name} (${emp.code})` : leave.employee_id} tại ${branchName} vừa gửi đơn xin nghỉ phép (OFF) ngày ${leave.leave_date} chờ phê duyệt.`,
       metadata: [{ label: 'Mã đơn nghỉ OFF', value: leave.request_code }, { label: 'Nhân sự & Chi nhánh', value: `${emp ? `${emp.name} (${emp.code})` : leave.employee_id} · ${branchName}` }, { label: 'Ngày & Ca xin nghỉ', value: `${leave.leave_date} (${shiftLabel(leave.shift_code)})` }, { label: 'Lý do xin nghỉ', value: leave.reason }],
-      actionLabel: 'Mở trang Duyệt Đơn Nghỉ OFF', actionUrl: `${webOrigin(ctx)}/admin/schedules?section=workflows`,
+      actionLabel: isApproved ? 'Xem lịch & Đơn nghỉ OFF' : 'Mở trang Duyệt Đơn Nghỉ OFF', actionUrl: `${webOrigin(ctx)}/admin/schedules?section=workflows`,
     }, { dedupeKey: `leave_create:${leave.id}:${mgr.email}` });
   }
   flushMail(ctx, recipients.length);
@@ -161,18 +165,21 @@ export function queueLeaveDecisionEmail(ctx: AppContext, leave: LeaveRequest, ac
 }
 
 export function queueShiftRegisteredEmail(ctx: AppContext, shift: ShiftAssignment, actorId?: string) {
-  if (shift.status !== 'DRAFT') return;
+  if (shift.status !== 'DRAFT' && shift.source !== 'PROBATION_EXTRA') return;
   const emp = resolveStrictEmployeeContact(ctx, shift.employee_id);
   const branchName = ctx.db.branches.get(shift.branch_id)?.name || emp?.branchName || 'Chi nhánh';
   const recipients = resolveManagerReviewRecipients(ctx, { roles: targetManagerRoles(ctx, emp, actorId), branchId: shift.branch_id || emp?.branchId, actorId });
+  const isProbExtra = shift.source === 'PROBATION_EXTRA' && shift.status === 'PUBLISHED';
   for (const mgr of recipients) {
     ctx.email.enqueue({
       to: mgr.email, template: 'SCHEDULE_SHIFT_DECISION',
-      subject: `${SYSTEM_CONFIG.emailSubjectPrefix} Đăng ký ca làm việc mới chờ duyệt (${emp?.code || shift.work_date})`,
+      subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${isProbExtra ? 'Thử việc đăng ký thêm ca' : 'Đăng ký ca làm việc mới chờ duyệt'} (${emp?.code || shift.work_date})`,
       recipientName: `${mgr.name} (${mgr.roleLabel})`, referenceCode: `SHF-${shift.id.slice(0, 6).toUpperCase()}`,
-      summary: `Nhân sự ${emp ? `${emp.name} (${emp.code})` : shift.employee_id} tại ${branchName} vừa gửi đăng ký ca làm việc ngày ${shift.work_date} chờ duyệt phân ca chính thức.`,
+      summary: isProbExtra
+        ? `Nhân sự thử việc ${emp ? `${emp.name} (${emp.code})` : shift.employee_id} tại ${branchName} vừa đăng ký thêm ca làm việc ngày ${shift.work_date}.`
+        : `Nhân sự ${emp ? `${emp.name} (${emp.code})` : shift.employee_id} tại ${branchName} vừa gửi đăng ký ca làm việc ngày ${shift.work_date} chờ duyệt phân ca chính thức.`,
       metadata: [{ label: 'Nhân sự & Chi nhánh', value: `${emp ? `${emp.name} (${emp.code})` : shift.employee_id} · ${branchName}` }, { label: 'Ngày & Khung ca', value: `${shift.work_date} · ${shiftLabel(shift.shift_code)} (${shift.start_at} - ${shift.end_at})` }, { label: 'Ghi chú', value: shift.note || 'Đăng ký ca làm việc cá nhân' }],
-      actionLabel: 'Duyệt phân ca trên Lịch làm việc', actionUrl: `${webOrigin(ctx)}/admin/schedules`,
+      actionLabel: isProbExtra ? 'Xem Lịch làm việc' : 'Duyệt phân ca trên Lịch làm việc', actionUrl: `${webOrigin(ctx)}/admin/schedules`,
     }, { dedupeKey: `shift_reg:${shift.id}:${mgr.email}` });
   }
   flushMail(ctx, recipients.length);

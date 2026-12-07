@@ -191,7 +191,7 @@ export default function AdminTicketsPage() {
             title: 'Thao tác', key: 'actions', width: 84, align: 'right',
             render: (_, r) => (
               <RowActionButtons
-                detailTooltip="Xem & Phản hồi phiếu hỗ trợ" onViewDetail={() => setDetailId(r.id)} loading={deleteMut.isPending}
+                detailTooltip="Xem & Phản hồi phiếu hỗ trợ" onViewDetail={() => setDetailId(r.id)} loading={deleteMut.isPending && deleteMut.variables === r.id}
                 menuItems={[
                   ...(canForwardRow(r) ? [{ key: 'forward', icon: <EditOutlined />, label: 'Điều phối / Chuyển bộ phận', onClick: () => { setEditing(r); setModalOpen(true); } }] : []),
                   ...(canEditOwnRow(r) ? [{ key: 'edit', icon: <EditOutlined />, label: 'Sửa nội dung phiếu', onClick: () => { setEditing(r); setModalOpen(true); } }] : []),

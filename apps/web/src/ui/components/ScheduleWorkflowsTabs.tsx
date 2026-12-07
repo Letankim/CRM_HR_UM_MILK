@@ -63,8 +63,8 @@ export function ScheduleWorkflowsTabs({ employees, assignments }: Props) {
   const wf = useWorkflowDecisions({ onSuccess: () => { setPage(1); refreshAll(); } });
 
   const createMut = useMutation({
-    mutationFn: ({ url, body }: { url: string; body: unknown; successMsg?: string }) => api.post(url, body),
-    onSuccess: (_r, { successMsg }) => { message.success(successMsg || 'Đã thực hiện thao tác thành công'); setPage(1); refreshAll(); },
+    mutationFn: ({ url, body }: { url: string; body: unknown; successMsg?: string; onDone?: () => void }) => api.post(url, body),
+    onSuccess: (_r, { successMsg, onDone }) => { onDone?.(); message.success(successMsg || 'Đã thực hiện thao tác thành công'); setPage(1); refreshAll(); },
     onError: (e) => message.error(e instanceof ApiClientError ? e.message : 'Thao tác thất bại'),
   });
   const swapApproveMut = useMutation({
@@ -161,8 +161,8 @@ export function ScheduleWorkflowsTabs({ employees, assignments }: Props) {
         employees={employees} assignments={assignments} branches={branchesQ.data?.data ?? []}
         leaveModal={leaveModal} swapModal={swapModal} adjModal={adjModal} submitting={createMut.isPending}
         onCloseLeave={() => setLeaveModal(false)} onCloseSwap={() => setSwapModal(false)} onCloseAdj={() => setAdjModal(false)}
-        onSubmitAction={(url, body) => !createMut.isPending && createMut.mutate({
-          url, body,
+        onSubmitAction={(url, body, onDone) => !createMut.isPending && createMut.mutate({
+          url, body, onDone,
           successMsg: url.includes('shift-swaps')
             ? ((body as Record<string, unknown> | null)?.kind === 'HR_SUPPORT'
                 ? 'Đã tạo phiếu điều động hỗ trợ liên chi nhánh và tự động tạo ca tại chi nhánh đích'

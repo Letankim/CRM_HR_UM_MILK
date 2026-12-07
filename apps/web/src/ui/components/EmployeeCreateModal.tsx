@@ -2,7 +2,8 @@
 
 import { App, Button, Col, Form, Input, Modal, Row, Select, Space, Tabs } from 'antd';
 import { CloseOutlined, ContactsOutlined, DollarOutlined, IdcardOutlined, PlusOutlined, SaveOutlined, SettingOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons';
-import { useMutation, useQueryClient } from '@tanstack/react-query'; import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { EMPLOYEE_STATUS_OPTIONS, EMPLOYMENT_TYPE_OPTIONS } from '@umbm/shared';
 import { api } from '@/lib/api';
 import { vnTodayYmd } from '@/lib/vn-time';
@@ -44,6 +45,9 @@ export function EmployeeCreateModal({ open, editing, existingCodes = [], branche
   const { options: jobPositionOptions } = useJobPositions();
   const watchedBranchId = Form.useWatch('branch_id', form);
   const { options: shiftOptions } = useShiftTemplates(watchedBranchId, open);
+  const existingCodesRef = useRef(existingCodes), branchesRef = useRef(branches);
+  existingCodesRef.current = existingCodes; branchesRef.current = branches;
+  const prevOpenRef = useRef<{ open: boolean; editingId?: string }>({ open: false });
 
   useEffect(() => {
     if (!open || shiftOptions.length === 0) return;
@@ -54,50 +58,37 @@ export function EmployeeCreateModal({ open, editing, existingCodes = [], branche
   }, [open, watchedBranchId, shiftOptions, form]);
 
   useEffect(() => {
-    if (!open) return;
+    const prev = prevOpenRef.current;
+    prevOpenRef.current = { open, editingId: editing?.id };
+    if (!open || (prev.open && prev.editingId === editing?.id)) return;
     setActiveTab('basic');
     if (editing) {
       const sp = editing.salaryProfile;
       form.setFieldsValue({
-        avatar_base64: editing.avatarUrl ?? undefined,
-        employee_code: editing.employeeCode, full_name: editing.fullName, phone_number: editing.phone,
-        email: editing.email ?? '', date_of_birth: editing.dateOfBirth ?? '', gender: editing.gender || undefined,
-        citizen_id: editing.citizenId ?? '', citizen_issue_date: editing.citizenIssueDate ?? '',
+        avatar_base64: editing.avatarUrl ?? undefined, employee_code: editing.employeeCode, full_name: editing.fullName,
+        phone_number: editing.phone, email: editing.email ?? '', date_of_birth: editing.dateOfBirth ?? '',
+        gender: editing.gender || undefined, citizen_id: editing.citizenId ?? '', citizen_issue_date: editing.citizenIssueDate ?? '',
         permanent_address: editing.permanentAddress ?? '', current_address: editing.currentAddress ?? '',
         emergency_contact_name: editing.emergencyContactName ?? '', emergency_contact_phone: editing.emergencyContactPhone ?? '',
         tax_code: editing.taxCode ?? '', resigned_at: editing.resignedAt ?? '', resign_reason: editing.resignReason ?? '',
-        branch_id: editing.branchId, staff_group: editing.staffGroup,
-        stage: editing.stage === 'OFFICIAL' ? 'OFFICIAL' : 'PROBATION', status: editing.status,
-        employment_type: editing.employmentType, default_shift_code: editing.defaultShiftCode,
+        branch_id: editing.branchId, staff_group: editing.staffGroup, stage: editing.stage === 'OFFICIAL' ? 'OFFICIAL' : 'PROBATION',
+        status: editing.status, employment_type: editing.employmentType, default_shift_code: editing.defaultShiftCode,
         probation_start: editing.probationStart ?? '', probation_end: editing.probationEnd ?? '',
         salary: sp
-          ? {
-              rate_type: sp.rateType, amount_vnd: sp.amountVnd, probation_percent: sp.probationPercent,
-              standard_work_days: sp.standardWorkDays, standard_hours_per_day: sp.standardHoursPerDay,
-              ot_multiplier: sp.otMultiplier, attendance_bonus_vnd: sp.attendanceBonusVnd,
-              meal_allowance_per_shift_vnd: sp.mealAllowancePerShiftVnd, transport_allowance_vnd: sp.transportAllowanceVnd,
-              responsibility_allowance_vnd: sp.responsibilityAllowanceVnd, other_allowance_vnd: sp.otherAllowanceVnd,
-            }
-          : {
-              ...SALARY_FIELD_DEFAULTS,
-              rate_type: editing.salaryRateType ?? 'HOURLY',
-              amount_vnd: editing.salaryOfficialAmountVnd || 28000,
-              probation_percent: editing.salaryProbationPercent ?? SALARY_FIELD_DEFAULTS.probation_percent,
-            },
+          ? { rate_type: sp.rateType, amount_vnd: sp.amountVnd, probation_percent: sp.probationPercent, standard_work_days: sp.standardWorkDays, standard_hours_per_day: sp.standardHoursPerDay, ot_multiplier: sp.otMultiplier, attendance_bonus_vnd: sp.attendanceBonusVnd, meal_allowance_per_shift_vnd: sp.mealAllowancePerShiftVnd, transport_allowance_vnd: sp.transportAllowanceVnd, responsibility_allowance_vnd: sp.responsibilityAllowanceVnd, other_allowance_vnd: sp.otherAllowanceVnd }
+          : { ...SALARY_FIELD_DEFAULTS, rate_type: editing.salaryRateType ?? 'HOURLY', amount_vnd: editing.salaryOfficialAmountVnd || 28000, probation_percent: editing.salaryProbationPercent ?? SALARY_FIELD_DEFAULTS.probation_percent },
         bank_name: editing.bankName, bank_account_number: editing.bankAccountNumber, bank_account_holder: editing.bankAccountHolder,
-        note: editing.note ?? '', account_mode: editing.userId ? 'LINK_EXISTING' : 'AUTO_CREATE',
-        link_user_id: editing.userId ?? undefined, initial_pin: '',
+        note: editing.note ?? '', account_mode: editing.userId ? 'LINK_EXISTING' : 'AUTO_CREATE', link_user_id: editing.userId ?? undefined, initial_pin: '',
       });
     } else {
       form.resetFields();
       form.setFieldsValue({
-        employee_code: generateEmployeeCode(existingCodes), stage: 'PROBATION', staff_group: 'BARISTA',
-        status: 'ACTIVE', employment_type: 'PROBATION', default_shift_code: 'CA_SANG',
-        probation_start: vnTodayYmd(),
-        salary: SALARY_FIELD_DEFAULTS, branch_id: branches[0]?.value, account_mode: 'AUTO_CREATE', initial_pin: generatePin6(),
+        employee_code: generateEmployeeCode(existingCodesRef.current), stage: 'PROBATION', staff_group: 'BARISTA',
+        status: 'ACTIVE', employment_type: 'PROBATION', default_shift_code: 'CA_SANG', probation_start: vnTodayYmd(),
+        salary: SALARY_FIELD_DEFAULTS, branch_id: branchesRef.current[0]?.value, account_mode: 'AUTO_CREATE', initial_pin: generatePin6(),
       });
     }
-  }, [open, editing, existingCodes, branches, form]);
+  }, [open, editing, form]);
 
   const saveMutation = useMutation({
     mutationFn: async (values: EmployeeFormValues) => {

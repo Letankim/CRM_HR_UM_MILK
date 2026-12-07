@@ -96,7 +96,7 @@ export function SalaryProfileModal({ open, mode, employee, base, employees, onCl
       title={employee ? `${TITLES[mode]} — ${employee.label}` : TITLES[mode]}
       open={open}
       width="70vw"
-      onOk={async () => mut.mutate(await form.validateFields())}
+      onOk={async () => { try { mut.mutate(await form.validateFields()); } catch { /* antd form highlights invalid fields */ } }}
       onCancel={onClose}
       okText="Lưu mức lương"
       cancelText="Hủy bỏ"

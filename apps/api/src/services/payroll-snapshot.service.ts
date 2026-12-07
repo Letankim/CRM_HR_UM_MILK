@@ -41,10 +41,13 @@ export async function recalculatePeriodSnapshots(ctx: AppContext, period: PayPer
   let inFlightMap = periodInFlightByDb.get(ctx.db);
   if (!inFlightMap) { inFlightMap = new Map(); periodInFlightByDb.set(ctx.db, inFlightMap); }
   const existingTask = inFlightMap.get(period.id);
-  if (existingTask && !force) return existingTask;
+  if (existingTask) {
+    if (!force) return existingTask;
+    await existingTask.catch(() => undefined);
+  }
 
-  const task = doRecalculatePeriodSnapshots(ctx, period, actorId, force).finally(() => {
-    inFlightMap?.delete(period.id);
+  const task: Promise<PayPeriod> = doRecalculatePeriodSnapshots(ctx, period, actorId, force).finally(() => {
+    if (inFlightMap?.get(period.id) === task) inFlightMap.delete(period.id);
   });
   inFlightMap.set(period.id, task);
   return task;
@@ -128,6 +131,7 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
     const allowanceLines = [
       { code: 'ALLOWANCE_MEAL', label: 'Phụ cấp ăn ca', amount: r.mealVnd }, { code: 'ALLOWANCE_TRANSPORT', label: 'Phụ cấp đi lại', amount: r.transport },
       { code: 'ALLOWANCE_RESPONSIBILITY', label: 'Phụ cấp trách nhiệm & khác', amount: r.otherAllowances },
+      { code: 'ALLOWANCE_OT_DAILY', label: 'Phụ cấp ngày làm thêm (OT)', amount: r.otDailyAllowanceVnd },
       { code: 'ALLOWANCE_SWAP', label: 'Phụ cấp nhận đổi ca', amount: r.swapPay }, { code: 'BONUS_ATTENDANCE', label: 'Thưởng chuyên cần', amount: r.attendanceBonus },
     ].filter((l) => l.amount > 0);
 
@@ -146,7 +150,7 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
     const mDed = (existing?.manual_advance_deduct_vnd ?? 0) + (existing?.manual_kpi_deduct_vnd ?? 0) + (existing?.manual_uniform_deduct_vnd ?? 0);
     const finalGross = r.gross + mAdd, finalNet = Math.max(0, finalGross - r.deductions - r.advance - mDed);
     const dataHash = createHash('sha256')
-      .update(`${period.id}:${emp.id}:${emp.stage}:${emp.branch_id}:${r.primaryProfile?.id ?? ''}:${r.primaryProfile?.rate_type ?? ''}:${r.primaryProfile?.amount_vnd ?? 0}:${r.primaryProfile?.probation_percent ?? 0}:${finalGross}:${finalNet}:${mAdd}:${mDed}:${r.approvedHours}:${r.otHours}:${r.swapCount}:${r.paidSwapCount}:${r.swapPay}:${workSummary.lateCount}:${r.lateFineVnd}:${workSummary.leaveOffCount}:${emp.bank_name}:${emp.bank_account_number}:${adjustmentsJson}`)
+      .update(`${period.id}:${emp.id}:${emp.stage}:${emp.branch_id}:${r.primaryProfile?.id ?? ''}:${r.primaryProfile?.rate_type ?? ''}:${r.primaryProfile?.amount_vnd ?? 0}:${r.primaryProfile?.probation_percent ?? 0}:${finalGross}:${finalNet}:${mAdd}:${mDed}:${r.approvedHours}:${r.otHours}:${r.otDailyAllowanceVnd}:${r.swapCount}:${r.paidSwapCount}:${r.swapPay}:${workSummary.lateCount}:${r.lateFineVnd}:${workSummary.leaveOffCount}:${emp.bank_name}:${emp.bank_account_number}:${adjustmentsJson}`)
       .digest('hex').slice(0, 16);
 
     const payload = {
@@ -157,12 +161,12 @@ async function doRecalculatePeriodSnapshots(ctx: AppContext, period: PayPeriod, 
       allowances_json: JSON.stringify(allowanceLines), adjustments_json: adjustmentsJson,
       probation_hours: r.probationHours, probation_hourly_rate_vnd: r.probationRateVnd, probation_pay_vnd: r.probationPay,
       official_hours: r.officialHours, official_hourly_rate_vnd: r.officialRateVnd, official_pay_vnd: r.officialPay,
-      total_shifts_count: r.totalShifts, base_salary_vnd: r.baseSalary, ot_rate_vnd: r.otRateVnd, ot_pay_vnd: r.otPay,
+      total_shifts_count: r.totalShifts, base_salary_vnd: r.baseSalary, ot_rate_vnd: r.otRateVnd, ot_pay_vnd: r.otPay, ot_daily_allowance_vnd: r.otDailyAllowanceVnd,
       shift_swap_count: r.swapCount, shift_swap_allowance_vnd: r.swapPay, meal_allowance_vnd: r.mealVnd,
       transport_allowance_vnd: r.transport, attendance_bonus_vnd: r.attendanceBonus, kpi_bonus_vnd: r.kpiBonus,
       other_allowances_vnd: r.otherAllowances, positive_adjustments_vnd: r.positiveAdj,
       approved_deductions_vnd: r.deductions, advance_deduction_vnd: r.advance,
-      late_count: workSummary.lateCount, late_minutes_total: workSummary.lateMinutesTotal,
+      late_count: workSummary.lateCount, late_minutes_total: workSummary.lateMinutesTotal, late_fine_vnd: r.lateFineVnd,
       gross_vnd: finalGross, net_vnd: finalNet, data_hash: dataHash,
       bank_name: emp.bank_name, bank_account_number: emp.bank_account_number, bank_account_holder: emp.bank_account_holder,
       snapshot_at: nowIso(),

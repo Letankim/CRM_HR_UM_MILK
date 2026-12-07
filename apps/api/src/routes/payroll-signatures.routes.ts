@@ -201,6 +201,8 @@ export async function payrollSignatureRoutes(app: FastifyInstance, ctx: AppConte
     const slip = ctx.db.payslips.get(id);
     if (!slip) throw Errors.notFound('Không tìm thấy phiếu lương');
     if (!isOwnPayslip(slip, emps, user)) throw Errors.forbidden('Bạn chỉ được tải tệp PDF phiếu lương của chính mình');
+    const period = ctx.db.payPeriods.get(slip.period_id);
+    if (period && period.status !== 'PUBLISHED' && period.status !== 'PAID') throw Errors.forbidden('Phiếu lương chưa được phát hành chính thức');
     const out = await exportSinglePayslipPdf(ctx, slip.id);
     return sendSuccess(request, 'Đã kết xuất tệp PDF phiếu lương cá nhân thành công', {
       fileName: out.fileName,

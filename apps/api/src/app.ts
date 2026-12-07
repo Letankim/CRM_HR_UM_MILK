@@ -127,9 +127,10 @@ export async function buildApp(ctx: AppContext, opts: { logger?: boolean } = {})
         .send(buildErrorEnvelope(request, 'RATE_LIMITED', 'Quá nhiều yêu cầu trong thời gian ngắn, vui lòng thử lại sau'));
     }
     if (status < 500) {
-      return reply
-        .code(status)
-        .send(buildErrorEnvelope(request, 'REQUEST_ERROR', err.message || 'Yêu cầu không hợp lệ'));
+      const msg = status === 413 ? 'Kích thước dữ liệu hoặc tệp tải lên vượt quá giới hạn cho phép'
+        : /JSON|Unexpected token/i.test(err.message || '') ? 'Dữ liệu JSON gửi lên không đúng định dạng'
+        : err.message || 'Yêu cầu không hợp lệ';
+      return reply.code(status).send(buildErrorEnvelope(request, 'REQUEST_ERROR', msg));
     }
     request.log.error({ err: error }, 'Unhandled error');
     return reply

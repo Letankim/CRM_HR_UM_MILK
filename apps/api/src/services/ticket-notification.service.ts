@@ -6,7 +6,7 @@ import type { AppContext } from '../context.js';
 import { newId, nowIso } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
 import { findLinkedEmployeeForUser, findLinkedUserForEmployee } from '../routes/employee-mapper.js';
-import { resolveRolePortalPath, resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
+import { resolveFinanceMailbox, resolveRolePortalPath, resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { tolerantWrite } from './background-write.js';
 import { mapSupportTicket, parseTicketMessages } from './ticket-access.js';
 
@@ -102,7 +102,7 @@ export async function syncSupportTicketBellNotifications(
         }, t.requester_user_id);
       }
     }
-    const staffMsgs = msgs.filter((m) => m.sender_user_id !== t.requester_user_id);
+    const staffMsgs = msgs.filter((m) => m.sender_user_id !== t.requester_user_id && !m.content.startsWith('Đã điều phối phiếu hỗ trợ sang'));
     const lastStaffMsg = staffMsgs[staffMsgs.length - 1];
     const isResolvedByStaff = (t.status === 'RESOLVED' || t.status === 'CLOSED') && Boolean(t.resolved_by && t.resolved_by !== t.requester_user_id);
     if (t.requester_user_id && (staffMsgs.length > 0 || isResolvedByStaff)) {
@@ -175,7 +175,7 @@ export function emitAndEmailTicketEvent(
     }, { dedupeKey: `tck_staff:${ticket.id}:v${ticket.version}:${to}` });
   }
   if (seen.size === 0 && ['HR', 'FINANCE', 'ADMIN'].includes(ticket.target_department)) {
-    const actorUser = ctx.db.users.get(actorId), fallback = resolveSystemHrMailbox(ctx), actorMail = actorUser ? resolveUserPersonalRealEmail(ctx, actorUser) : '';
+    const actorUser = ctx.db.users.get(actorId), fallback = ticket.target_department === 'FINANCE' ? resolveFinanceMailbox(ctx) : resolveSystemHrMailbox(ctx), actorMail = actorUser ? resolveUserPersonalRealEmail(ctx, actorUser) : '';
     if (fallback && fallback !== actorMail) {
       ctx.email.enqueue({
         to: fallback, template: 'INTERNAL_ANNOUNCEMENT', subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`,

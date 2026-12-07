@@ -1,7 +1,8 @@
-import { SYSTEM_CONFIG, computeLateFine, type AttendanceEvent, type Employee, type ShiftAssignment } from '@umbm/shared';
+import { SYSTEM_CONFIG, computeLateFine, type AttendanceAdjustment, type AttendanceEvent, type Employee, type ShiftAssignment } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { APP_TZ, dayjs } from '../lib/time.js';
+import { collectPartitionRecordsSync, findPartitionRecordSync } from '../services/notification-partition.helper.js';
 import { findBranchShiftTemplate } from './account-employee-sync.js';
 import { resolveShiftLabel } from './employee-mapper.js';
 export { buildAttendanceFolderSegments, buildShiftFolderName, flushCoalescedPhotoPatches, loadAttendancePhotoBuffer, migrateLegacyBase64Photos, persistAttendancePhoto, queueAdjustmentPhotoDrivePatch, queueAttendancePhotoDrivePatch } from './attendance-photo-storage.js';
@@ -71,7 +72,7 @@ export function buildCheckInPhotoUrl(rawPhotoData: string, employeeName: string,
 export function mapAttendanceEvent(e: AttendanceEvent, ctx: AppContext) {
   const emp = ctx.db.employees.get(e.employee_id) ?? ctx.db.employees.find((x) => x.employee_code === e.employee_id);
   const branch = (emp ? ctx.db.branches.get(emp.branch_id) : undefined) ?? ctx.db.branches.get(e.branch_id);
-  const assign = ctx.db.shiftAssignments.get(e.assignment_id);
+  const assign = findPartitionRecordSync<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', e.assignment_id) ?? ctx.db.shiftAssignments.get(e.assignment_id);
   const tpl = findBranchShiftTemplate(ctx, e.shift_code, branch?.id ?? e.branch_id);
   const startAt = assign?.start_at || tpl?.start_time || (e.type === 'CHECK_IN' ? e.scheduled_time : '07:00') || '07:00';
   const endAt = assign?.end_at || tpl?.end_time || (e.type === 'CHECK_OUT' ? e.scheduled_time : '12:00') || '12:00';
@@ -84,7 +85,7 @@ export function mapAttendanceEvent(e: AttendanceEvent, ctx: AppContext) {
   const kindLabel = e.type === 'CHECK_IN' ? 'Vào ca' : 'Ra ca';
   const employeeName = emp ? `${emp.full_name} (${emp.employee_code})` : e.employee_id;
   const isSameEmp = (rawId: string) => rawId === e.employee_id || Boolean(emp && (rawId === emp.id || rawId === emp.employee_code));
-  const matchedAdj = ctx.db.attendanceAdjustments.find(
+  const matchedAdj = collectPartitionRecordsSync<AttendanceAdjustment>(ctx.db, 'ATTENDANCE_ADJUSTMENTS').find(
     (a) => a.status === 'APPROVED' && (a.punch_type === 'FULL_SHIFT' || a.punch_type === e.type) && ((e.assignment_id && a.assignment_id === e.assignment_id) || (isSameEmp(a.employee_id) && a.work_date === e.work_date && a.shift_code === e.shift_code)),
   );
   const isHrCompensated = Boolean(

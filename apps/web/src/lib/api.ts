@@ -59,13 +59,22 @@ export function setVersionConflictPrompter(prompter: VersionConflictPrompter | n
   versionConflictPrompter = prompter;
 }
 
-async function refreshSession(): Promise<boolean> {
+export async function refreshSession(): Promise<boolean> {
   refreshing ??= fetch(`${BASE}/auth/refresh`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'x-umbm-client': 'web' },
   })
-    .then((r) => r.ok)
+    .then(async (r) => {
+      if (r.ok) {
+        const json = (await r.json().catch(() => null)) as { data?: { socketToken?: string | null } } | null;
+        const nextToken = json?.data?.socketToken;
+        if (nextToken && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent<string>('umbm:socket-token-refreshed', { detail: nextToken }));
+        }
+      }
+      return r.ok;
+    })
     .catch(() => false)
     .finally(() => {
       setTimeout(() => (refreshing = null), 0);
@@ -90,7 +99,8 @@ function handleUnauthorizedRedirect(): void {
     .finally(() => {
       const isEmployee = pathname === '/nv' || pathname.startsWith('/nv/');
       const loginUrl = isEmployee ? '/nv/login' : '/login';
-      const nextParam = pathname !== '/' && pathname !== '/nv' ? `?next=${encodeURIComponent(pathname)}` : '';
+      const current = `${pathname}${window.location.search || ''}`;
+      const nextParam = pathname !== '/' && pathname !== '/nv' ? `?next=${encodeURIComponent(current)}` : '';
       window.location.replace(`${loginUrl}${nextParam}`);
     });
 }

@@ -202,10 +202,12 @@ export class Database {
     this.timer.unref();
   }
 
+  private readonly extraFlushers = new Set<() => Promise<void>>();
+  registerFlusher(fn: () => Promise<void>): void { this.extraFlushers.add(fn); }
   stopAutoRefresh(): void { if (this.timer) clearInterval(this.timer); this.timer = null; }
   allStores(): readonly TableStore<BaseRecord>[] { return this.stores as unknown as readonly TableStore<BaseRecord>[]; }
   async flushAllWrites(): Promise<void> {
-    await Promise.all(this.stores.map((s) => s.flushPending()));
+    await Promise.all([...this.stores.map((s) => s.flushPending()), ...Array.from(this.extraFlushers).map((fn) => fn().catch(() => undefined))]);
     await this.queue.drain();
     await this.gateway.flushOutbox?.();
   }

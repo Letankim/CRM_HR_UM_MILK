@@ -12,7 +12,6 @@ import { CONTRACT_TYPE_LABELS, EMPLOYEE_STAGE_OPTIONS, type EmployeeContractItem
 import { api, ApiClientError } from '@/lib/api';
 import { useCan } from '@/lib/auth';
 import { exportToExcel } from '@/lib/export-excel';
-import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { StatusTag } from '../StatusTag';
 import { BaseDetailDrawer } from './BaseDetailDrawer';
 import { ContractPreviewModal, downloadEmployeeContractDirect } from './ContractPreviewModal';
@@ -36,75 +35,82 @@ export function ContractsAndProbationPane({ branches }: { branches: { value: str
   const canManage = can('employee.manage'), canPromote = can('employee.promote');
   const { options: jobPositionOptions } = useJobPositions(), { promptDecision, decisionModalElement } = useWorkflowDecisionModal();
 
-  const [q, setQ] = useState(''), debouncedQ = useDebouncedValue(q, 400);
+  const [q, setQ] = useState('');
   const [branchFilter, setBranchFilter] = useState('ALL'), [stageFilter, setStageFilter] = useState('ALL');
   const [staffGroupFilter, setStaffGroupFilter] = useState('ALL'), [contractFilter, setContractFilter] = useState('ALL');
-  const [page, setPage] = useState(1), [perPage, setPerPage] = useState(12);
+  const [page, setPage] = useState(1), [perPage, setPerPage] = useState(12), [manualRefreshing, setManualRefreshing] = useState(false);
   const [detailEmp, setDetailEmp] = useState<EmployeeRowItem | null>(null);
   const [uploadPresetEmp, setUploadPresetEmp] = useState<EmployeeRowItem | null>(null), [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [promotingRow, setPromotingRow] = useState<EmployeeRowItem | null>(null);
   const [previewTarget, setPreviewTarget] = useState<{ emp: EmployeeRowItem; item: EmployeeContractItem | null; autoDownload?: boolean } | null>(null);
 
-  const params = new URLSearchParams({ page: String(page), per_page: String(perPage) });
-  if (debouncedQ) params.set('q', debouncedQ);
+  const isClientContractFilter = contractFilter !== 'ALL';
+  const params = new URLSearchParams({ page: isClientContractFilter ? '1' : String(page), per_page: isClientContractFilter ? '500' : String(perPage) });
+  if (q.trim()) params.set('q', q.trim());
   if (branchFilter !== 'ALL') params.set('branch_id', branchFilter);
   if (stageFilter !== 'ALL') params.set('stage', stageFilter);
   if (staffGroupFilter !== 'ALL') params.set('staff_group', staffGroupFilter);
 
   const empQ = useQuery({
-    queryKey: ['employees', 'contracts-pane', page, perPage, debouncedQ, branchFilter, stageFilter, staffGroupFilter],
+    queryKey: ['employees', 'contracts-pane', isClientContractFilter ? 'ALL_CONTRACTS' : page, isClientContractFilter ? 500 : perPage, q, branchFilter, stageFilter, staffGroupFilter],
     queryFn: () => api.list<EmployeeRowItem>(`/admin/employees?${params.toString()}`),
+  });
+  const uploadEmployeesQ = useQuery({
+    queryKey: ['employees', 'contracts-upload-select'],
+    queryFn: () => api.list<EmployeeRowItem>('/admin/employees?per_page=500&status=ACTIVE'),
+    enabled: uploadModalOpen,
+    staleTime: 60_000,
   });
 
   const allRows = empQ.data?.data ?? [];
-  const rows = useMemo(() => {
+  const filteredAllRows = useMemo(() => {
     if (contractFilter === 'HAS_CONTRACT') return allRows.filter((r) => (r.contractsCount ?? r.contracts?.length ?? 0) > 0);
     if (contractFilter === 'MISSING_CONTRACT') return allRows.filter((r) => (r.contractsCount ?? r.contracts?.length ?? 0) === 0);
     return allRows;
   }, [allRows, contractFilter]);
+  const rows = isClientContractFilter ? filteredAllRows.slice((page - 1) * perPage, page * perPage) : filteredAllRows;
+  const tableMeta = isClientContractFilter
+    ? { sort: empQ.data?.meta?.sort ?? { sort_by: 'created_at', sort_order: 'desc' as const }, filters: empQ.data?.meta?.filters ?? {}, pagination: { page, per_page: perPage, total: filteredAllRows.length, last_page: Math.max(1, Math.ceil(filteredAllRows.length / perPage)), has_next_page: page * perPage < filteredAllRows.length, has_previous_page: page > 1 } }
+    : empQ.data?.meta;
 
   const liveDetailEmp = detailEmp ? (allRows.find((x) => x.id === detailEmp.id) ?? detailEmp) : null;
-  const employeeOptions = useMemo(() => allRows.map((r) => ({ value: r.id, label: `${r.employeeCode} — ${r.fullName} (${r.branchName})`, stage: r.stage })), [allRows]);
-  const refreshAll = () => ['employees', 'employee-contracts', 'employee-contract-detail', 'accounts', 'schedules', 'schedule-planner-probation'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] }));
-
-  const exportRows = (list: EmployeeRowItem[]) =>
-    exportToExcel({
-      fileName: `Quan_ly_Hop_dong_Lao_dong_${dayjs().format('YYYYMMDD_HHmm')}.xls`,
-      sheetTitle: 'Danh sách Hợp đồng Lao động & Đánh giá Thử việc',
-      rows: list as unknown as Record<string, unknown>[],
-      columns: [
-        { header: 'Mã NV', key: 'employeeCode' }, { header: 'Họ và tên', key: 'fullName' }, { header: 'Chi nhánh', key: 'branchName' },
-        { header: 'Vị trí', key: 'staffGroupLabel' }, { header: 'Giai đoạn', key: 'stageLabel' }, { header: 'Số văn bản hợp đồng', key: 'contractsCount' },
-        { header: 'Giờ công thử việc', key: 'probationHoursCompleted' }, { header: 'Điểm TEST (%)', key: 'testBestScorePercent' }, { header: 'Điểm tín nhiệm (100đ)', key: 'attendanceCreditPoints' },
-      ],
-    });
-
-  const promptMeetEval = (targets: EmployeeRowItem[], clear?: () => void) => {
-    const isEdit = targets.length === 1 && Boolean(targets[0]?.probationMeetDone);
-    promptDecision({
-      title: targets.length > 1 ? `Ghi nhận hoàn tất Vấn đáp Google Meet (${targets.length} nhân sự)` : `${isEdit ? 'Chỉnh sửa' : 'Ghi nhận'} kết quả Vấn đáp Google Meet: ${targets[0]?.fullName ?? ''}`,
-      subtitle: 'Xác nhận hoặc cập nhật đánh giá buổi vấn đáp thử việc.',
-      required: true, noteLabel: 'Nhận xét đánh giá buổi vấn đáp', okText: 'Lưu kết quả vấn đáp',
-      initialNote: targets.length === 1 ? (targets[0]?.probationMeetNote || '') : '',
-      suggestions: ['Hoàn thành tốt buổi vấn đáp Google Meet, nắm vững quy trình SOP và nội quy cửa hàng'],
-      onConfirm: async (note) => {
-        for (const r of targets) await api.post(`/admin/employees/${r.id}/meet-evaluation`, { probation_meet_done: true, note });
-        message.success(`Đã lưu kết quả Vấn đáp Google Meet cho ${targets.length} nhân sự`); clear?.(); refreshAll();
-      },
-    });
+  const employeeOptions = useMemo(() => (uploadEmployeesQ.data?.data ?? allRows).map((r) => ({ value: r.id, label: `${r.employeeCode} — ${r.fullName} (${r.branchName})`, stage: r.stage })), [uploadEmployeesQ.data, allRows]);
+  const refreshAll = async () => {
+    setManualRefreshing(true);
+    try { await Promise.all(['employees', 'employee-contracts', 'employee-contract-detail', 'accounts', 'schedules', 'schedule-planner-probation'].map((k) => qc.invalidateQueries({ queryKey: [k] }))); }
+    finally { setManualRefreshing(false); }
   };
 
-  const promptGrantLeave = (targets: EmployeeRowItem[], clear?: () => void) =>
-    promptDecision({
-      title: targets.length > 1 ? `Cấp quyền nghỉ đột xuất hàng loạt (${targets.length} nhân sự)` : `Cấp 1 lượt nghỉ đột xuất: ${targets[0]?.fullName ?? ''}`,
-      subtitle: 'Cấp 1 lượt quyền xin nghỉ đột xuất trong chu kỳ thử việc.',
-      required: false, noteLabel: 'Lý do cấp quyền nghỉ đột xuất', okText: 'Xác nhận cấp quyền',
-      suggestions: ['Nhân sự có việc cá nhân/lịch học đột xuất đã báo trước với Quản lý'],
-      onConfirm: async (note) => {
-        for (const r of targets) await api.post(`/admin/employees/${r.id}/grant-emergency-leave`, { grant_count: 1, note: note || 'HR cấp 1 lượt nghỉ đột xuất' });
-        message.success(`Đã cấp quyền nghỉ đột xuất cho ${targets.length} nhân sự`); clear?.(); refreshAll();
-      },
-    });
+  const exportRows = (list: EmployeeRowItem[]) => exportToExcel({
+    fileName: `Quan_ly_Hop_dong_Lao_dong_${dayjs().format('YYYYMMDD_HHmm')}.xls`,
+    sheetTitle: 'Danh sách Hợp đồng Lao động & Đánh giá Thử việc', rows: list as unknown as Record<string, unknown>[],
+    columns: [
+      { header: 'Mã NV', key: 'employeeCode' }, { header: 'Họ và tên', key: 'fullName' }, { header: 'Chi nhánh', key: 'branchName' },
+      { header: 'Vị trí', key: 'staffGroupLabel' }, { header: 'Giai đoạn', key: 'stageLabel' }, { header: 'Số văn bản hợp đồng', key: 'contractsCount' },
+      { header: 'Giờ công thử việc', key: 'probationHoursCompleted' }, { header: 'Điểm TEST (%)', key: 'testBestScorePercent' }, { header: 'Điểm tín nhiệm (100đ)', key: 'attendanceCreditPoints' },
+    ],
+  });
+
+  const promptMeetEval = (targets: EmployeeRowItem[], clear?: () => void) => promptDecision({
+    title: targets.length > 1 ? `Ghi nhận hoàn tất Vấn đáp Google Meet (${targets.length} nhân sự)` : `${targets[0]?.probationMeetDone ? 'Chỉnh sửa' : 'Ghi nhận'} kết quả Vấn đáp Google Meet: ${targets[0]?.fullName ?? ''}`,
+    subtitle: 'Xác nhận hoặc cập nhật đánh giá buổi vấn đáp thử việc.', required: true, noteLabel: 'Nhận xét đánh giá buổi vấn đáp', okText: 'Lưu kết quả vấn đáp',
+    initialNote: targets.length === 1 ? (targets[0]?.probationMeetNote || '') : '',
+    suggestions: ['Hoàn thành tốt buổi vấn đáp Google Meet, nắm vững quy trình SOP và nội quy cửa hàng'],
+    onConfirm: async (note) => {
+      for (const r of targets) await api.post(`/admin/employees/${r.id}/meet-evaluation`, { probation_meet_done: true, note });
+      message.success(`Đã lưu kết quả Vấn đáp Google Meet cho ${targets.length} nhân sự`); clear?.(); refreshAll();
+    },
+  });
+
+  const promptGrantLeave = (targets: EmployeeRowItem[], clear?: () => void) => promptDecision({
+    title: targets.length > 1 ? `Cấp quyền nghỉ đột xuất hàng loạt (${targets.length} nhân sự)` : `Cấp 1 lượt nghỉ đột xuất: ${targets[0]?.fullName ?? ''}`,
+    subtitle: 'Cấp 1 lượt quyền xin nghỉ đột xuất trong chu kỳ thử việc.', required: false, noteLabel: 'Lý do cấp quyền nghỉ đột xuất', okText: 'Xác nhận cấp quyền',
+    suggestions: ['Nhân sự có việc cá nhân/lịch học đột xuất đã báo trước với Quản lý'],
+    onConfirm: async (note) => {
+      for (const r of targets) await api.post(`/admin/employees/${r.id}/grant-emergency-leave`, { grant_count: 1, note: note || 'HR cấp 1 lượt nghỉ đột xuất' });
+      message.success(`Đã cấp quyền nghỉ đột xuất cho ${targets.length} nhân sự`); clear?.(); refreshAll();
+    },
+  });
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -114,15 +120,15 @@ export function ContractsAndProbationPane({ branches }: { branches: { value: str
           { key: 'branch', value: branchFilter, width: 195, options: [{ value: 'ALL', label: 'Tất cả chi nhánh' }, ...branches], onChange: (v) => { setBranchFilter(v); setPage(1); } },
           { key: 'stage', value: stageFilter, width: 175, options: [{ value: 'ALL', label: 'Tất cả giai đoạn' }, ...EMPLOYEE_STAGE_OPTIONS], onChange: (v) => { setStageFilter(v); setPage(1); } },
           { key: 'pos', value: staffGroupFilter, width: 175, options: [{ value: 'ALL', label: 'Tất cả vị trí' }, ...jobPositionOptions], onChange: (v) => { setStaffGroupFilter(v); setPage(1); } },
-          { key: 'contract', value: contractFilter, width: 205, options: CONTRACT_FILTER_OPTIONS, onChange: (v) => setContractFilter(v) },
+          { key: 'contract', value: contractFilter, width: 205, options: CONTRACT_FILTER_OPTIONS, onChange: (v) => { setContractFilter(v); setPage(1); } },
         ]}
-        onRefresh={refreshAll} refreshing={empQ.isFetching} onExportExcel={() => exportRows(rows)}
+        onRefresh={() => void refreshAll()} refreshing={manualRefreshing} onExportExcel={() => exportRows(filteredAllRows)}
         primaryActionLabel={canManage ? 'Tải lên hợp đồng' : undefined}
         onPrimaryAction={canManage ? () => { setUploadPresetEmp(null); setUploadModalOpen(true); } : undefined}
       />
 
       <DataTableCard<EmployeeRowItem>
-        dataSource={rows} meta={empQ.data?.meta} loading={empQ.isLoading || empQ.isFetching}
+        dataSource={rows} meta={tableMeta} loading={empQ.isLoading || (empQ.isFetching && !empQ.data) || manualRefreshing}
         codeExtractor={(r) => r.employeeCode} onPageChange={(p, ps) => { setPage(p); setPerPage(ps); }}
         onRowClick={setDetailEmp}
         bulkActions={[
@@ -196,19 +202,9 @@ export function ContractsAndProbationPane({ branches }: { branches: { value: str
       <ContractUploadModal open={uploadModalOpen} presetEmployee={uploadPresetEmp} employeeOptions={employeeOptions} onClose={() => { setUploadModalOpen(false); setUploadPresetEmp(null); }} />
       <EmployeePromoteOfficialModal
         open={Boolean(promotingRow)}
-        employee={promotingRow ? {
-          id: promotingRow.id,
-          employeeCode: promotingRow.employeeCode,
-          fullName: promotingRow.fullName,
-          branchId: promotingRow.branchId,
-          branchName: promotingRow.branchName,
-          version: promotingRow.version,
-        } : null}
+        employee={promotingRow ? { id: promotingRow.id, employeeCode: promotingRow.employeeCode, fullName: promotingRow.fullName, branchId: promotingRow.branchId, branchName: promotingRow.branchName, version: promotingRow.version } : null}
         onClose={() => setPromotingRow(null)}
-        onSuccess={() => {
-          setPromotingRow(null);
-          refreshAll();
-        }}
+        onSuccess={() => { setPromotingRow(null); refreshAll(); }}
       />
       {decisionModalElement}
     </Space>

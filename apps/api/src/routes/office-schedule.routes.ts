@@ -4,7 +4,7 @@ import { mondayOfWeek, type OfficeWorkdayMode } from '@umbm/shared';
 import type { AppContext } from '../context.js';
 import { sendSuccess } from '../lib/response.js';
 import { todayLocal } from '../lib/time.js';
-import { auditContext, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
 import { executePublishOfficeShifts, planOfficeShiftsForWeek } from '../services/office-schedule-planner.service.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
 
@@ -25,17 +25,19 @@ export async function officeScheduleRoutes(app: FastifyInstance, ctx: AppContext
   const perm = requirePermission('schedule.read', 'schedule.publish');
 
   app.get('/api/admin/schedule-planner/office-shifts', { preHandler: perm }, async (request) => {
-    const q = zOfficeQuery.parse(request.query ?? {});
+    const q = zOfficeQuery.parse(request.query ?? {}), scope = request.auth!.branchScope;
+    const branchId = q.branch_id && q.branch_id !== 'ALL' ? (assertBranchAccess(request, q.branch_id), q.branch_id) : (scope === 'ALL' ? 'ALL' : (scope[0] ?? ''));
     const weekStart = q.week_start ? mondayOfWeek(q.week_start) : mondayOfWeek(todayLocal());
-    const preview = await planOfficeShiftsForWeek(ctx, { weekStart, branchId: q.branch_id, mode: q.mode as OfficeWorkdayMode | undefined });
+    const preview = await planOfficeShiftsForWeek(ctx, { weekStart, branchId, mode: q.mode as OfficeWorkdayMode | undefined });
     return sendSuccess(request, `Xem trước lịch ca làm việc khối Văn phòng tuần ${preview.weekStart} thành công`, preview);
   });
 
   app.post('/api/admin/schedule-planner/office-shifts/publish', { preHandler: requirePermission('schedule.publish') }, async (request) => {
-    const body = zOfficePublishBody.parse(request.body ?? {});
+    const body = zOfficePublishBody.parse(request.body ?? {}), scope = request.auth!.branchScope;
+    const branchId = body.branch_id && body.branch_id !== 'ALL' ? (assertBranchAccess(request, body.branch_id), body.branch_id) : (scope === 'ALL' ? 'ALL' : (scope[0] ?? ''));
     const actorId = request.auth!.user.id;
     const result = await executePublishOfficeShifts(ctx, {
-      weekStart: body.week_start, branchId: body.branch_id,
+      weekStart: body.week_start, branchId,
       mode: body.mode as OfficeWorkdayMode | undefined, note: body.note, actorId,
     });
     await recalculateOpenPeriods(ctx, actorId).catch(() => undefined);

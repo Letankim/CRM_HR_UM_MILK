@@ -131,8 +131,7 @@ export async function executeHrSupportDispatch(
   await recalculateOpenPeriods(ctx, actorId);
   await ensureSyncedNotifications(ctx);
   queueSwapEventEmail(ctx, created, 'DECIDED', actorId);
-  emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId: sourceBranchId, employeeIds: [requester.id], kind: 'SWAP_DECIDED', message: `Đã điều động sang tăng cường chi nhánh ${targetBranch.name} ngày ${workDate}`, actorId });
-  emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId: targetBranch.id, employeeIds: [requester.id], kind: 'SWAP_DECIDED', message: `Tiếp nhận nhân sự tăng cường ${requester.full_name} (${swapCode})`, actorId });
+  emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId: targetBranch.id, employeeIds: [requester.id], kind: 'SUPPORT_CREATED', message: `Điều động hỗ trợ ${targetBranch.name} ngày ${workDate}: ${requester.full_name} (${swapCode})`, actorId });
   return created;
 }
 
@@ -158,34 +157,37 @@ export async function executeHrDispatchClaim(ctx: AppContext, swap: ShiftSwap, r
     return (a.employee_id === receiver.id || a.employee_id === receiver.employee_code) && a.work_date === workDate && (a.shift_code === shiftCode || isShiftTimeOverlapping(a.start_at, a.end_at, spec.startAt, spec.endAt));
   });
   if (conflict) throw Errors.badRequest(`Bạn đã có ca làm việc trùng khung giờ ngày này (${conflict.shift_code} ${conflict.start_at}–${conflict.end_at}), không thể nhận thêm ca điều phối`);
-  const now = nowIso();
-  let targetAssignId = '';
-  if (from && !from.is_deleted) {
-    const origEmpId = swap.requester_id || from.employee_id;
-    await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', from.id, from.version, {
-      employee_id: receiver.id, employee_stage: receiver.stage, status: 'PUBLISHED', source: 'HR_DISPATCH',
-      swapped_from_employee_id: origEmpId, replacement_for_employee_id: origEmpId, note: `Nhận thay ca điều phối khẩn cấp (+30k) ${swap.swap_code}`,
-    }, from.work_date, actorId);
-    targetAssignId = from.id;
-  } else {
-    const newShift = await insertPartitionAwareRecord<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', {
-      schedule_week_id: spec.scheduleWeekId, employee_id: receiver.id, branch_id: branchId, work_date: workDate,
-      shift_template_id: spec.shiftTemplateId, shift_code: shiftCode, start_at: spec.startAt, end_at: spec.endAt, scheduled_hours: spec.scheduledHours,
-      status: 'PUBLISHED', source: 'HR_DISPATCH', employee_stage: receiver.stage, day_type: from?.day_type || 'WORK', published_at: now,
-      note: `Nhận ca điều phối khẩn cấp (+30k) ${swap.swap_code}`, swapped_from_employee_id: swap.requester_id || '', replacement_for_employee_id: swap.requester_id || '', linked_assignment_id: from?.id || '',
-    }, workDate, actorId);
-    targetAssignId = newShift.id;
-  }
+  const now = nowIso(), draftTargetId = from && !from.is_deleted ? from.id : '';
   const updated = await updatePartitionAwareRecord<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', swap.id, current.version, {
-    peer_id: receiver.id, to_assignment_id: targetAssignId, status: 'APPROVED', peer_responded_at: now, peer_note: note, decided_by: actorId, decided_at: now,
+    peer_id: receiver.id, to_assignment_id: draftTargetId, status: 'APPROVED', peer_responded_at: now, peer_note: note, decided_by: actorId, decided_at: now,
     decision_reason: from ? 'Nhân viên nhận thay thế ca điều phối khẩn cấp (+30.000đ)' : 'Nhân viên nhận ca điều phối khẩn cấp (+30.000đ)',
     allowance_eligible: true, allowance_amount_vnd: SYSTEM_CONFIG.defaults.shiftSwapAllowanceVnd,
   }, workDate, actorId);
+  try {
+    if (from && !from.is_deleted) {
+      const origEmpId = swap.requester_id || from.employee_id;
+      await updatePartitionAwareRecord(ctx.db, 'SHIFT_ASSIGNMENTS', from.id, from.version, {
+        employee_id: receiver.id, employee_stage: receiver.stage, status: 'PUBLISHED', source: 'HR_DISPATCH',
+        swapped_from_employee_id: origEmpId, replacement_for_employee_id: origEmpId, note: `Nhận thay ca điều phối khẩn cấp (+30k) ${swap.swap_code}`,
+      }, from.work_date, actorId);
+    } else {
+      const newShift = await insertPartitionAwareRecord<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', {
+        schedule_week_id: spec.scheduleWeekId, employee_id: receiver.id, branch_id: branchId, work_date: workDate,
+        shift_template_id: spec.shiftTemplateId, shift_code: shiftCode, start_at: spec.startAt, end_at: spec.endAt, scheduled_hours: spec.scheduledHours,
+        status: 'PUBLISHED', source: 'HR_DISPATCH', employee_stage: receiver.stage, day_type: from?.day_type || 'WORK', published_at: now,
+        note: `Nhận ca điều phối khẩn cấp (+30k) ${swap.swap_code}`, swapped_from_employee_id: swap.requester_id || '', replacement_for_employee_id: swap.requester_id || '', linked_assignment_id: from?.id || '',
+      }, workDate, actorId);
+      await updatePartitionAwareRecord<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', swap.id, updated.version, { to_assignment_id: newShift.id }, workDate, actorId);
+    }
+  } catch (err) {
+    await updatePartitionAwareRecord<ShiftSwap>(ctx.db, 'SHIFT_SWAPS', swap.id, updated.version, { status: 'PENDING_PEER', peer_id: '', to_assignment_id: '', decided_by: '', decided_at: '', decision_reason: '' }, workDate, actorId).catch(() => undefined);
+    throw err;
+  }
   await resolveDispatchAnnouncementOnClaim(ctx, swap.swap_code, receiver, actorId);
   await recalculateOpenPeriods(ctx, actorId);
   await ensureSyncedNotifications(ctx);
   queueSwapEventEmail(ctx, updated, 'DECIDED', actorId);
-  emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId, employeeIds: [receiver.id, swap.requester_id].filter(Boolean), kind: 'SWAP_DECIDED', message: `Nhân viên ${receiver.full_name} đã nhận ca điều phối ${swap.swap_code} (+30.000đ)`, actorId });
+  emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId, employeeIds: [swap.requester_id].filter(Boolean), kind: 'DISPATCH_CLAIMED', message: `Nhân viên ${receiver.full_name} đã nhận ca điều phối ${swap.swap_code} (+30.000đ)`, actorId });
   return updated;
 }
 

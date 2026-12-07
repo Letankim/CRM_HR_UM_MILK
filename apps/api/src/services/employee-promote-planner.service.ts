@@ -5,7 +5,9 @@ import type { AppContext } from '../context.js';
 import { nowIso } from '../lib/time.js';
 import { findBranchShiftTemplate } from '../routes/account-employee-sync.js';
 import { readPartitionRegistry } from './data-partition.service.js';
+import { invalidateHistoricalShiftsCache } from './historical-shifts-loader.js';
 import { getCachedPartitionStore, insertPartitionAwareRecord, resolveTargetMonthForRecord } from './partition-write-router.js';
+import { assertDateNotLockedByPayroll } from './salary-profile.service.js';
 import { assertShiftNotInPast, isCountedWorkShift, matchEmp, weekLockCode } from './schedule-rules.js';
 import { evaluateBranchShiftCapacity } from './schedule-staffing-helper.js';
 import { getVnNowDateAndHm } from './shift-absent-scanner.js';
@@ -109,13 +111,14 @@ export function buildPromoteSchedulePreview(
       if (d < officialFrom || d < todayStr) continue;
       if (d === todayStr && nowHm >= defTpl.start_time) continue;
       if (completedDates.has(d)) continue;
+      const officialEmp = { ...emp, stage: 'OFFICIAL' as const };
       const cap = evaluateBranchShiftCapacity(ctx, {
         branchId: emp.branch_id,
         workDate: d,
         shiftCode: defTpl.code,
         startAt: defTpl.start_time,
         endAt: defTpl.end_time,
-        emp,
+        emp: officialEmp,
       });
       if (!cap.isFullOrExceeded && !cap.hasOverlappingShift && !cap.alreadyHasShift) {
         suggestedShifts.push({
@@ -166,12 +169,14 @@ export async function createPromoteOfficialShifts(
   shiftsToCreate: { work_date: string; shift_code: string; note?: string }[],
   actorId: string,
 ): Promise<ShiftAssignment[]> {
-  const created: ShiftAssignment[] = [];
-  const now = nowIso();
+  const created: ShiftAssignment[] = [], now = nowIso(), officialEmp = { ...emp, stage: 'OFFICIAL' as const };
   for (const item of shiftsToCreate) {
     const tpl = findBranchShiftTemplate(ctx, item.shift_code, emp.branch_id);
     const startAt = tpl?.start_time || '07:00', endAt = tpl?.end_time || '12:00';
     assertShiftNotInPast(item.work_date, startAt);
+    assertDateNotLockedByPayroll(ctx.db, item.work_date, 'bổ sung ca chính thức');
+    const cap = evaluateBranchShiftCapacity(ctx, { branchId: emp.branch_id, workDate: item.work_date, shiftCode: item.shift_code, startAt, endAt, emp: officialEmp });
+    if (cap.alreadyHasShift || cap.hasOverlappingShift || cap.isFullOrExceeded) continue;
     const targetMonth = resolveTargetMonthForRecord(ctx.db, 'SHIFT_ASSIGNMENTS', { work_date: item.work_date }, item.work_date);
     const wkCode = weekLockCode(emp.branch_id, mondayOfWeek(item.work_date), targetMonth);
     const record = await insertPartitionAwareRecord<ShiftAssignment>(ctx.db, 'SHIFT_ASSIGNMENTS', {
@@ -196,5 +201,6 @@ export async function createPromoteOfficialShifts(
     }, item.work_date, actorId);
     created.push(record);
   }
+  if (created.length > 0) invalidateHistoricalShiftsCache(ctx.db);
   return created;
 }

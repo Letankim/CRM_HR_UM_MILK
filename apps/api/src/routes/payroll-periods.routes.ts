@@ -103,9 +103,9 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     const summary = {
       totalEmployees: filtered.length, probationHours: sumBy((r) => r.probationHours), probationPayVnd: sumBy((r) => r.probationPayVnd),
       officialHours: sumBy((r) => r.officialHours), officialPayVnd: sumBy((r) => r.officialPayVnd), otHours: sumBy((r) => r.otHours), otPayVnd: sumBy((r) => r.otPayVnd),
-      allowancesVnd: sumBy((r) => r.mealAllowanceVnd + r.transportAllowanceVnd + r.otherAllowancesVnd + r.shiftSwapAllowanceVnd),
-      bonusesVnd: sumBy((r) => r.attendanceBonusVnd + r.kpiBonusVnd + r.positiveAdjustmentsVnd),
-      deductionsVnd: sumBy((r) => r.approvedDeductionsVnd + r.advanceDeductionVnd),
+      allowancesVnd: sumBy((r) => r.mealAllowanceVnd + r.transportAllowanceVnd + r.otherAllowancesVnd + r.shiftSwapAllowanceVnd + r.otDailyAllowanceVnd),
+      bonusesVnd: sumBy((r) => r.attendanceBonusVnd + r.kpiBonusVnd + r.positiveAdjustmentsVnd + r.manualBaseAddVnd + r.manualOtAddVnd + r.manualBonusVnd),
+      deductionsVnd: sumBy((r) => r.approvedDeductionsVnd + r.advanceDeductionVnd + r.manualAdvanceDeductVnd + r.manualKpiDeductVnd + r.manualUniformDeductVnd),
       grossVnd: sumBy((r) => r.grossVnd), netVnd: sumBy((r) => r.netVnd), totalApprovedHours: sumBy((r) => r.approvedHours),
       totalMissingPunches: sumBy((r) => r.missingCheckoutCount ?? 0), totalPendingAdjs: sumBy((r) => r.pendingAdjCount ?? 0),
       confirmedCount, unconfirmedCount: Math.max(0, allSnaps.length - confirmedCount),
@@ -164,8 +164,10 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     if (!ALLOWED[before.status].includes(body.target_status)) {
       throw Errors.fieldValidation('target_status', 'INVALID_VALUE', `Không thể chuyển kỳ lương từ "${PAY_PERIOD_STATUS_LABELS[before.status]}" sang "${PAY_PERIOD_STATUS_LABELS[body.target_status]}"`, body.target_status);
     }
-    const actorId = request.auth!.user.id;
-    if (body.target_status === 'APPROVED') assertPeriodApprovalSoD({ id: actorId, role: request.auth!.user.role, hasSysConfig: request.auth!.permissions.has('system.config') }, before);
+    const actorId = request.auth!.user.id, perms = request.auth!.permissions;
+    if (body.target_status === 'PUBLISHED' && !perms.has('payroll.publish')) throw Errors.forbidden('Chỉ Kế toán hoặc người có quyền phát hành mới được phát hành phiếu lương');
+    if (body.target_status === 'PAID' && !perms.has('payroll.pay')) throw Errors.forbidden('Chỉ Kế toán hoặc người có quyền chi trả mới được xác nhận đã chi trả kỳ lương');
+    if (body.target_status === 'APPROVED') assertPeriodApprovalSoD({ id: actorId, role: request.auth!.user.role, hasSysConfig: perms.has('system.config') }, before);
     let current = before;
     if (body.target_status === 'RECONCILE' || body.target_status === 'APPROVED') {
       if (before.status === 'DRAFT' || before.status === 'RECONCILE') current = await recalculatePeriodSnapshots(ctx, before, actorId, true);

@@ -94,7 +94,7 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
       }, workDate, actor.id);
       await publishDispatchAnnouncement(ctx, created, { branch_id: branchId, work_date: workDate, shift_code: shiftCode, start_at: from?.start_at, end_at: from?.end_at }, actor);
       await ensureSyncedNotifications(ctx); queueSwapEventEmail(ctx, created, 'CREATED', actor.id);
-      emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId, employeeIds: [], kind: 'SWAP_CREATED', message: `Lệnh điều phối khẩn cấp mới (${created.swap_code}) tại chi nhánh (+30.000đ)`, actorId: actor.id });
+      emitScheduleRealtime(ctx, SocketEvents.SWAP_UPDATED, { branchId, employeeIds: [], kind: 'DISPATCH_CREATED', message: `Lệnh điều phối khẩn cấp mới (${created.swap_code}) tại chi nhánh (+30.000đ)`, actorId: actor.id });
       return reply.code(201), sendSuccess(request, 'Đã phát lệnh điều phối khẩn cấp lên bảng tin chi nhánh (+30.000đ)', enrichSwapKindLabel(ctx, created));
     }
 
@@ -201,10 +201,11 @@ export async function shiftSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     const actorEmp = findLinkedEmployeeForUser(actor, ctx), isOwner = actorEmp && (actorEmp.id === before.requester_id || actorEmp.employee_code === before.requester_id);
     const isDispatchOrSupport = before.kind === 'HR_DISPATCH' || before.kind === 'HR_SUPPORT';
     if (!isOwner && !(isDispatchOrSupport && ['ADMIN', 'HR', 'STORE'].includes(actor.role))) throw Errors.forbidden('Chỉ người phát lệnh hoặc Quản lý chi nhánh mới được hủy yêu cầu');
+    if (!isOwner) assertBranchAccess(request, before.branch_id);
     if (!ACTIVE.has(before.status) && !((before.kind === 'HR_SUPPORT' || before.kind === 'HR_DISPATCH') && before.status === 'APPROVED')) throw Errors.badRequest('Yêu cầu đã được xử lý, không thể hủy');
     assertDateNotLockedByPayroll(ctx.db, before.from_work_date, 'hủy yêu cầu đổi / điều động ca');
     const updated = await found.store.update(id, before.version, { status: 'CANCELLED', decided_at: nowIso(), decision_reason: 'Đã hủy yêu cầu' }, actor.id);
-    if (before.kind === 'HR_DISPATCH') { await cancelDispatchAnnouncement(ctx, before.swap_code, actor.id); if (before.status === 'APPROVED') await revertSwapSchedule(ctx, before, actor.id); } else if (before.kind === 'HR_SUPPORT') await revertSwapSchedule(ctx, before, actor.id);
+    if (before.kind === 'HR_DISPATCH') { await cancelDispatchAnnouncement(ctx, before.swap_code, actor.id); if (before.status === 'APPROVED') { await revertSwapSchedule(ctx, before, actor.id); await recalculateOpenPeriods(ctx, actor.id); } } else if (before.kind === 'HR_SUPPORT') { await revertSwapSchedule(ctx, before, actor.id); await recalculateOpenPeriods(ctx, actor.id); }
     await runBackgroundSideEffect(() => ensureSyncedNotifications(ctx));
     const cancelMsg = before.kind === 'HR_DISPATCH' ? (before.status === 'APPROVED' ? 'Đã hủy lệnh điều phối khẩn cấp và xóa ca đã tạo cho người nhận' : 'Đã hủy lệnh điều phối khẩn cấp') : before.kind === 'HR_SUPPORT' ? 'Đã hủy điều động hỗ trợ liên chi nhánh và hoàn trả lịch gốc' : 'Đã hủy yêu cầu đổi / nhường ca';
     return sendSuccess(request, cancelMsg, enrichSwapKindLabel(ctx, updated));

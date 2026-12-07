@@ -137,52 +137,55 @@ export function queueInterviewEmails(ctx: AppContext, params: { candidate: Candi
   flushMail(ctx, queued);
 }
 
-export function queuePromotionOfficialEmail(ctx: AppContext, emp: Employee, actorId?: string) {
+export async function queuePromotionOfficialEmail(ctx: AppContext, emp: Employee, actorId?: string) {
   const contact = resolveStrictEmployeeContact(ctx, emp.id);
+  if (contact?.personalEmail && contact.userId !== actorId) {
+    ctx.email.enqueue({
+      to: contact.personalEmail, template: 'PROBATION_TO_OFFICIAL', recipientName: contact.name, referenceCode: `PRO-${emp.employee_code}`,
+      summary: `Chúc mừng bạn đã hoàn thành chu kỳ thử việc và chính thức được bổ nhiệm làm Nhân viên Chính thức tại ${SYSTEM_CONFIG.brandName}.`,
+      metadata: [{ label: 'Họ tên & Mã nhân sự', value: `${emp.full_name} (${emp.employee_code})` }, { label: 'Giai đoạn nhân sự mới', value: 'Nhân viên chính thức' }, { label: 'Ngày chính thức', value: emp.official_from || 'Hôm nay' }, { label: 'Chi nhánh làm việc', value: contact.branchName }],
+      actionLabel: isEmployeeRole(contact.role) ? 'Mở Cổng Nhân Viên' : 'Mở Hệ thống Quản trị', actionUrl: `${webOrigin(ctx)}${resolveRolePortalPath(contact.role, 'home')}`,
+    });
+    flushMail(ctx, 1);
+  }
   if (contact?.userId) {
     const title = `Chúc mừng bạn chính thức trở thành Nhân viên Chính thức (${emp.employee_code})`;
     const body = `Bạn đã hoàn thành chu kỳ thử việc và chuyển sang Nhân viên chính thức tại ${contact.branchName} từ ngày ${emp.official_from || 'hôm nay'}.`;
-    void tolerantWrite(() => ctx.db.notifications.insert({ recipient_user_id: contact.userId, recipient_role: '', branch_id: emp.branch_id || 'ALL', category: 'HR', severity: 'INFO', title, body, link: resolveRolePortalPath(contact.role, 'home'), read_at: '', entity_type: 'PROMOTED_OFFICIAL_USER', entity_id: `${emp.id}_${emp.official_from || 'OFFICIAL'}` }, actorId || 'system-sync'));
-    if (contact.userId !== actorId) ctx.realtime()?.toUser(contact.userId, SocketEvents.NOTIFICATION, { kind: 'PROMOTED_OFFICIAL', entityId: emp.id, code: emp.employee_code, title });
+    const link = resolveRolePortalPath(contact.role, 'home');
+    const inserted = await tolerantWrite(() => ctx.db.notifications.insert({ recipient_user_id: contact.userId, recipient_role: '', branch_id: emp.branch_id || 'ALL', category: 'HR', severity: 'INFO', title, body, link, read_at: '', entity_type: 'PROMOTED_OFFICIAL_USER', entity_id: `${emp.id}_${emp.official_from || 'OFFICIAL'}` }, actorId || 'system-sync'));
+    if (contact.userId !== actorId) ctx.realtime()?.toTargets({ userIds: [contact.userId], excludeUserId: actorId }, SocketEvents.NOTIFICATION, { id: inserted?.id, kind: 'PROMOTED_OFFICIAL', entityId: emp.id, code: emp.employee_code, title, body, link, actorId });
   }
-  if (!contact?.personalEmail || contact.userId === actorId) return;
-  ctx.email.enqueue({
-    to: contact.personalEmail, template: 'PROBATION_TO_OFFICIAL', recipientName: contact.name, referenceCode: `PRO-${emp.employee_code}`,
-    summary: `Chúc mừng bạn đã hoàn thành chu kỳ thử việc và chính thức được bổ nhiệm làm Nhân viên Chính thức tại ${SYSTEM_CONFIG.brandName}.`,
-    metadata: [{ label: 'Họ tên & Mã nhân sự', value: `${emp.full_name} (${emp.employee_code})` }, { label: 'Giai đoạn nhân sự mới', value: 'Nhân viên chính thức' }, { label: 'Ngày chính thức', value: emp.official_from || 'Hôm nay' }, { label: 'Chi nhánh làm việc', value: contact.branchName }],
-    actionLabel: isEmployeeRole(contact.role) ? 'Mở Cổng Nhân Viên' : 'Mở Hệ thống Quản trị', actionUrl: `${webOrigin(ctx)}${resolveRolePortalPath(contact.role, 'home')}`,
-  });
-  flushMail(ctx, 1);
 }
 
-export function queueTestAssignedEmail(ctx: AppContext, params: { empId: string; testTitle: string; durationMinutes: number; passScore: number; code: string; assignmentId?: string; actorId?: string }) {
+export async function queueTestAssignedEmail(ctx: AppContext, params: { empId: string; testTitle: string; durationMinutes: number; passScore: number; code: string; assignmentId?: string; actorId?: string }) {
   const contact = resolveStrictEmployeeContact(ctx, params.empId);
+  if (contact?.personalEmail && contact.userId !== params.actorId) {
+    ctx.email.enqueue({
+      to: contact.personalEmail, template: 'TEST_ASSIGNED', recipientName: contact.name, referenceCode: params.code,
+      summary: `Phòng Nhân sự vừa giao cho bạn bài kiểm tra nghiệp vụ "${params.testTitle}".`,
+      metadata: [{ label: 'Nhân sự dự thi', value: `${contact.name} (${contact.code})` }, { label: 'Tên bài kiểm tra', value: params.testTitle }, { label: 'Thời lượng & Điểm đạt', value: `${params.durationMinutes} phút · Tối thiểu ${params.passScore}/100 điểm` }],
+      actionLabel: 'Làm bài kiểm tra ngay', actionUrl: `${webOrigin(ctx)}${resolveRolePortalPath(contact.role, 'test')}`,
+    });
+    flushMail(ctx, 1);
+  }
   if (contact?.userId) {
     const title = `Bài kiểm tra nghiệp vụ mới: ${params.testTitle}`;
     const body = `Phòng Nhân sự vừa giao cho bạn bài kiểm tra "${params.testTitle}" (${params.durationMinutes} phút · Điểm đạt tối thiểu ${params.passScore}/100).`;
-    void tolerantWrite(() => ctx.db.notifications.insert({ recipient_user_id: contact.userId, recipient_role: '', branch_id: contact.branchId || 'ALL', category: 'HR', severity: 'INFO', title, body, link: resolveRolePortalPath(contact.role, 'test'), read_at: '', entity_type: 'TEST_ASSIGNED_USER', entity_id: params.assignmentId || params.code }, params.actorId || 'system-sync'));
-    if (contact.userId !== params.actorId) ctx.realtime()?.toUser(contact.userId, SocketEvents.NOTIFICATION, { kind: 'TEST_ASSIGNED', entityId: params.assignmentId || params.code, code: params.code, title });
+    const link = resolveRolePortalPath(contact.role, 'test');
+    const inserted = await tolerantWrite(() => ctx.db.notifications.insert({ recipient_user_id: contact.userId, recipient_role: '', branch_id: contact.branchId || 'ALL', category: 'HR', severity: 'INFO', title, body, link, read_at: '', entity_type: 'TEST_ASSIGNED_USER', entity_id: params.assignmentId || params.code }, params.actorId || 'system-sync'));
+    if (contact.userId !== params.actorId) ctx.realtime()?.toTargets({ userIds: [contact.userId], excludeUserId: params.actorId }, SocketEvents.NOTIFICATION, { id: inserted?.id, kind: 'TEST_ASSIGNED', entityId: params.assignmentId || params.code, code: params.code, title, body, link, actorId: params.actorId });
   }
-  if (!contact?.personalEmail || contact.userId === params.actorId) return;
-  ctx.email.enqueue({
-    to: contact.personalEmail, template: 'TEST_ASSIGNED', recipientName: contact.name, referenceCode: params.code,
-    summary: `Phòng Nhân sự vừa giao cho bạn bài kiểm tra nghiệp vụ "${params.testTitle}".`,
-    metadata: [{ label: 'Nhân sự dự thi', value: `${contact.name} (${contact.code})` }, { label: 'Tên bài kiểm tra', value: params.testTitle }, { label: 'Thời lượng & Điểm đạt', value: `${params.durationMinutes} phút · Tối thiểu ${params.passScore}/100 điểm` }],
-    actionLabel: 'Làm bài kiểm tra ngay', actionUrl: `${webOrigin(ctx)}${resolveRolePortalPath(contact.role, 'test')}`,
-  });
-  flushMail(ctx, 1);
 }
 
 export function queuePayslipPublishedEmails(ctx: AppContext, period: PayPeriod, slips: Payslip[], opts?: { actorEmail?: string; isPaid?: boolean; force?: boolean }): number {
   let queued = 0;
-  const isPaid = Boolean(opts?.isPaid), financeMailbox = resolveFinanceMailbox(ctx), sentTo = new Set<string>(), origin = webOrigin(ctx);
+  const isPaid = Boolean(opts?.isPaid), financeMailbox = resolveFinanceMailbox(ctx), origin = webOrigin(ctx);
   for (const slip of slips) {
     const contact = resolveStrictEmployeeContact(ctx, slip.employee_id || slip.employee_code);
     const empName = contact?.name || slip.full_name || 'Nhân sự Ụm Bò Milk';
     const hasPersonal = Boolean(contact?.personalEmail);
     const to = hasPersonal ? contact!.personalEmail : financeMailbox;
     if (!to) continue;
-    sentTo.add(to);
     const refCode = isPaid ? `${slip.payslip_code}-PAID` : slip.payslip_code;
     const dedupeKey = `${isPaid ? 'payslip_paid' : 'payslip_pub'}:${slip.id}:r${slip.revision}${opts?.force ? `:t${Date.now()}` : ''}`;
     ctx.email.enqueue({
@@ -199,8 +202,10 @@ export function queuePayslipPublishedEmails(ctx: AppContext, period: PayPeriod, 
     }, { dedupeKey });
     queued += 1;
   }
-  if (slips.length > 0 && financeMailbox && !sentTo.has(financeMailbox)) {
-    const sumRef = `PL-${period.period_code}-${isPaid ? 'PAID-SUM' : 'PUB-SUM'}`, totalNet = slips.reduce((s, x) => s + Number(x.net_vnd || 0), 0);
+  const sumRef = `PL-${period.period_code}-${isPaid ? 'PAID-SUM' : 'PUB-SUM'}`;
+  const financeSummaryAlreadySent = !opts?.force && ctx.email.recent(100).some((r) => r.referenceCode === sumRef && r.to === financeMailbox && r.status !== 'FAILED');
+  if (slips.length > 0 && financeMailbox && !financeSummaryAlreadySent) {
+    const totalNet = slips.reduce((s, x) => s + Number(x.net_vnd || 0), 0);
     ctx.email.enqueue({
       to: financeMailbox, template: 'PAYSLIP_PUBLISHED', recipientName: 'Bộ phận Kế toán', referenceCode: sumRef,
       subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${isPaid ? 'Xác nhận chi trả lương kỳ' : 'Tổng hợp phát hành phiếu lương kỳ'} ${period.name} (${slips.length} nhân sự)`,

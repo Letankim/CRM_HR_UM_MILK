@@ -3,6 +3,7 @@ import {
   PAY_RATE_TYPE_LABELS,
   PAYROLL_ITEM_TYPE_LABELS,
   SYSTEM_CONFIG,
+  computeDailyOtThresholdAllowance,
   computeLateFine,
   type Employee,
 } from '@umbm/shared';
@@ -45,7 +46,8 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
   let swapInCompletedCount = 0, incompleteShiftsCount = 0, upcomingShiftsCount = 0, absentShiftsCount = 0;
   let leaveOffCount = 0, swappedOutCount = 0, lateShiftsCount = 0, lateMinutesTotal = 0, missingProfileShiftsCount = 0;
   let probationBasePayVnd = 0, officialBasePayVnd = 0, otPayVnd = 0, mealAllowanceVnd = 0, swapAllowanceVnd = 0;
-  let projectedShiftSubtotalVnd = 0, totalProjectedHours = 0, totalLateFineVnd = 0;
+  let projectedShiftSubtotalVnd = 0, totalProjectedHours = 0, earnedLateFineVnd = 0, projectedLateFineVnd = 0;
+  const earnedDayHours = new Map<string, number>(), projectedDayHours = new Map<string, number>();
 
   const shiftRows = allLogs.map((log, idx) => {
     const category = classifyShiftLog(log.status);
@@ -112,10 +114,14 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
     }
 
     const totalShiftPayVnd = rowBasePay + rowOtPay + rowMeal + rowSwap;
-    if (isWorkCandidate) projectedShiftSubtotalVnd += totalShiftPayVnd;
+    if (isWorkCandidate) {
+      projectedShiftSubtotalVnd += totalShiftPayVnd;
+      projectedDayHours.set(log.date, (projectedDayHours.get(log.date) ?? 0) + log.hours + log.otHours);
+    }
     if (isCountedInEarned) {
       completedShiftsCount += 1;
       workedDates.add(log.date);
+      earnedDayHours.set(log.date, (earnedDayHours.get(log.date) ?? 0) + log.hours + log.otHours);
       completedHours += log.hours;
       completedOtHours += log.otHours;
       if (official) { completedOfficialShiftsCount += 1; completedOfficialHours += log.hours; officialBasePayVnd += rowBasePay; }
@@ -126,7 +132,9 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
       if (log.isSwapIn) swapInCompletedCount += 1;
     }
 
-    const fine = computeLateFine(log.lateMinutes, rowBasePay); totalLateFineVnd += fine.fineVnd;
+    const fine = computeLateFine(log.lateMinutes, rowBasePay);
+    if (isWorkCandidate) projectedLateFineVnd += fine.fineVnd;
+    if (isCountedInEarned) earnedLateFineVnd += fine.fineVnd;
     const lateFineLabel = formatLateFineTierLabel(log.lateMinutes, fine.tier, fine.fineVnd);
 
     return {
@@ -159,12 +167,15 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
   const bonusAndAddItemsVnd = matchedItems.filter((x) => x.item.direction === 'ADD').reduce((s, x) => s + x.item.total_amount_vnd, 0);
   const deductionItemsVnd = matchedItems.filter((x) => x.item.direction === 'DEDUCT').reduce((s, x) => s + x.item.total_amount_vnd, 0);
 
+  let otDailyAllowanceVnd = 0, projectedOtDailyAllowanceVnd = 0;
+  for (const [, h] of earnedDayHours) otDailyAllowanceVnd += computeDailyOtThresholdAllowance(h, SYSTEM_CONFIG.defaults.otAllowancePerSlotVnd).allowanceVnd;
+  for (const [, h] of projectedDayHours) projectedOtDailyAllowanceVnd += computeDailyOtThresholdAllowance(h, SYSTEM_CONFIG.defaults.otAllowancePerSlotVnd).allowanceVnd;
   const basePayVnd = probationBasePayVnd + officialBasePayVnd;
-  const shiftSubtotalVnd = basePayVnd + otPayVnd + mealAllowanceVnd + swapAllowanceVnd;
+  const shiftSubtotalVnd = basePayVnd + otPayVnd + otDailyAllowanceVnd + mealAllowanceVnd + swapAllowanceVnd;
   const earnedGrossVnd = shiftSubtotalVnd + fixedAllowanceAppliedVnd + bonusAndAddItemsVnd;
-  const earnedNetVnd = Math.max(0, earnedGrossVnd - deductionItemsVnd - totalLateFineVnd);
-  const projectedGrossVnd = projectedShiftSubtotalVnd + fixedAllowanceProjectedVnd + bonusAndAddItemsVnd;
-  const projectedNetVnd = Math.max(0, projectedGrossVnd - deductionItemsVnd - totalLateFineVnd);
+  const earnedNetVnd = Math.max(0, earnedGrossVnd - deductionItemsVnd - earnedLateFineVnd);
+  const projectedGrossVnd = projectedShiftSubtotalVnd + projectedOtDailyAllowanceVnd + fixedAllowanceProjectedVnd + bonusAndAddItemsVnd;
+  const projectedNetVnd = Math.max(0, projectedGrossVnd - deductionItemsVnd - projectedLateFineVnd);
   const officialNow = isOfficialAt(emp, todayStr);
 
   return {
@@ -185,7 +196,7 @@ export async function buildMyEarningsSummary(ctx: AppContext, emp: Employee, fro
       lateShiftsCount, lateMinutesTotal, missingProfileShiftsCount,
     },
     earned: {
-      probationBasePayVnd, officialBasePayVnd, basePayVnd, otPayVnd, mealAllowanceVnd, swapAllowanceVnd,
+      probationBasePayVnd, officialBasePayVnd, basePayVnd, otPayVnd, otDailyAllowanceVnd, mealAllowanceVnd, swapAllowanceVnd,
       shiftSubtotalVnd, fixedAllowanceAppliedVnd, fixedMonthlyReferenceVnd,
       bonusAndAddItemsVnd, deductionItemsVnd, grossVnd: earnedGrossVnd, netVnd: earnedNetVnd,
     },

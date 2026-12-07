@@ -7,7 +7,9 @@ import { sendSuccess } from '../lib/response.js';
 import { dayjs, nowIso } from '../lib/time.js';
 import { auditContext, requireAuth } from '../plugins/auth-context.js';
 import { SocketEvents } from '../realtime/realtime.js';
+import { queueShiftRegisteredEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
+import { invalidateHistoricalShiftsCache } from '../services/historical-shifts-loader.js';
 import { ensureSyncedNotifications } from '../services/notification-sync.service.js';
 import { getOperationSettings } from '../services/operations-settings.service.js';
 import { recalculateOpenPeriods } from '../services/payroll-snapshot.service.js';
@@ -22,21 +24,9 @@ import { mapShiftAssignment } from './schedules.routes.js';
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const vi = (d: string) => dayjs(d).format('DD/MM/YYYY');
-const zProbationOffBatchBody = z.object({
-  off_dates: z.array(z.string().regex(YMD_RE, 'Định dạng ngày nghỉ phải là YYYY-MM-DD')).optional(),
-  leave_dates: z.array(z.string().regex(YMD_RE, 'Định dạng ngày nghỉ phải là YYYY-MM-DD')).optional(),
-  reason: z.string().trim().max(300).optional().default('Đăng ký 5 ngày OFF chu kỳ thử việc 12 ngày'),
-});
-const zProbationSelfSwapBody = z.object({
-  work_date: z.string().regex(YMD_RE, 'Ngày có ca làm việc phải theo định dạng YYYY-MM-DD'),
-  off_date: z.string().regex(YMD_RE, 'Ngày đang nghỉ OFF phải theo định dạng YYYY-MM-DD'),
-  reason: z.string().trim().max(300).optional().default('Nhân viên thử việc tự đổi ngày làm sang ngày OFF trong chu kỳ 12 ngày'),
-});
-const zProbationExtraBody = z.object({
-  work_date: z.string().regex(YMD_RE, 'Ngày đăng ký thêm ca phải theo định dạng YYYY-MM-DD'),
-  shift_code: z.string().trim().min(1, 'Vui lòng chọn khung ca').default('CA_SANG'),
-  note: z.string().trim().max(300).optional().default('Đăng ký thêm ca đẩy nhanh chu kỳ thử việc'),
-});
+const zProbationOffBatchBody = z.object({ off_dates: z.array(z.string().regex(YMD_RE, 'Định dạng ngày nghỉ phải là YYYY-MM-DD')).optional(), leave_dates: z.array(z.string().regex(YMD_RE, 'Định dạng ngày nghỉ phải là YYYY-MM-DD')).optional(), reason: z.string().trim().max(300).optional().default('Đăng ký 5 ngày OFF chu kỳ thử việc 12 ngày') });
+const zProbationSelfSwapBody = z.object({ work_date: z.string().regex(YMD_RE, 'Ngày có ca làm việc phải theo định dạng YYYY-MM-DD'), off_date: z.string().regex(YMD_RE, 'Ngày đang nghỉ OFF phải theo định dạng YYYY-MM-DD'), reason: z.string().trim().max(300).optional().default('Nhân viên thử việc tự đổi ngày làm sang ngày OFF trong chu kỳ 12 ngày') });
+const zProbationExtraBody = z.object({ work_date: z.string().regex(YMD_RE, 'Ngày đăng ký thêm ca phải theo định dạng YYYY-MM-DD'), shift_code: z.string().trim().min(1, 'Vui lòng chọn khung ca').default('CA_SANG'), note: z.string().trim().max(300).optional().default('Đăng ký thêm ca đẩy nhanh chu kỳ thử việc') });
 
 export function registerProbationSelfServiceRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/me/probation-off-batch', { preHandler: requireAuth() }, async (request, reply) => {
@@ -97,7 +87,7 @@ export function registerProbationSelfServiceRoutes(app: FastifyInstance, ctx: Ap
     }
 
     const reqAudit = auditContext(request);
-    emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'SHIFT_APPROVED', message: `${emp.full_name} đã hoàn tất đăng ký 5 ngày OFF và nhận 7 ca chính thức`, actorId: user.id });
+    emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'LEAVE_CREATED', message: `${emp.full_name} đã hoàn tất đăng ký 5 ngày OFF và nhận 7 ca chính thức`, actorId: user.id });
     await runBackgroundSideEffect(async () => {
       await ensureSyncedNotifications(ctx);
       await ctx.audit.record(reqAudit, { action: 'probation.off_batch', entity: 'SHIFT_ASSIGNMENTS', entityId: lockCode, after: { offDates: uniqueOffDates, workDates, createdShiftCount: createdShifts.length } });
@@ -140,6 +130,7 @@ export function registerProbationSelfServiceRoutes(app: FastifyInstance, ctx: Ap
     let updatedShift: ShiftAssignment;
     if (workMonth === offMonth) {
       updatedShift = await workShStore.update(targetShift.id, targetShift.version, { work_date: body.off_date, status: 'PUBLISHED', published_at: now, note: body.reason }, user.id);
+      invalidateHistoricalShiftsCache(ctx.db);
     } else {
       await workShStore.softDelete(targetShift.id, targetShift.version, user.id);
       const { id: _id, version: _v, is_deleted: _d, ...restShift } = targetShift;
@@ -196,7 +187,7 @@ export function registerProbationSelfServiceRoutes(app: FastifyInstance, ctx: Ap
     }
     candidates.sort((a, b) => `${b.shift.work_date} ${b.shift.start_at}`.localeCompare(`${a.shift.work_date} ${a.shift.start_at}`));
     const lastLaterEntry = candidates[0], lastLater = lastLaterEntry?.shift;
-    if (lastLaterEntry) await lastLaterEntry.shStore.softDelete(lastLaterEntry.shift.id, lastLaterEntry.shift.version, user.id);
+    if (lastLaterEntry) { await lastLaterEntry.shStore.softDelete(lastLaterEntry.shift.id, lastLaterEntry.shift.version, user.id); invalidateHistoricalShiftsCache(ctx.db); }
 
     const activeLeaveOnTarget = lvStore.find((l) => isEmp(l.employee_id) && l.leave_date === body.work_date && l.status !== 'REJECTED' && l.status !== 'CANCELLED');
     if (activeLeaveOnTarget) {
@@ -212,6 +203,10 @@ export function registerProbationSelfServiceRoutes(app: FastifyInstance, ctx: Ap
       start_at: startAt, end_at: endAt, status: 'PUBLISHED', source: 'PROBATION_EXTRA', employee_stage: 'PROBATION', day_type: 'WORK', shift_code: body.shift_code, scheduled_hours: tpl?.standard_hours || 5,
       swapped_from_employee_id: '', replacement_for_employee_id: '', published_at: now, note: lastLater ? `${body.note} (Đã tự động rút ngắn ca cuối ngày ${vi(lastLater.work_date)})` : body.note, linked_assignment_id: lastLater?.id ?? '',
     }, body.work_date, user.id);
+    queueShiftRegisteredEmail(ctx, created, user.id);
+    await ensureSyncedNotifications(ctx);
+    emitScheduleRealtime(ctx, SocketEvents.SCHEDULE_PUBLISHED, { branchId: emp.branch_id, employeeIds: [emp.id], kind: 'SHIFT_REGISTERED', message: `${emp.full_name} đăng ký thêm ca ngày ${vi(created.work_date)}`, actorId: user.id });
+    await runBackgroundSideEffect(() => recalculateOpenPeriods(ctx, user.id));
     reply.code(201);
     return sendSuccess(request, `Đã đăng ký thêm ca ngày ${vi(body.work_date)}${lastLater ? ` và tự động dời ca cuối ngày ${vi(lastLater.work_date)}` : ''}`, { shift: mapShiftAssignment(created, ctx), removedTailShiftId: lastLater?.id ?? null, removedTailWorkDate: lastLater?.work_date ?? null });
   });

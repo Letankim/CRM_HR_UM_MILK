@@ -171,7 +171,7 @@ export async function payrollRoutes(app: FastifyInstance, ctx: AppContext) {
     const nextUniformDeduct = Math.round(body.manual_uniform_deduct_vnd ?? snap.manual_uniform_deduct_vnd ?? 0);
     const autoGross = snap.base_salary_vnd + snap.ot_pay_vnd + (snap.ot_daily_allowance_vnd ?? 0) + snap.shift_swap_allowance_vnd + snap.meal_allowance_vnd + snap.transport_allowance_vnd + snap.attendance_bonus_vnd + snap.kpi_bonus_vnd + snap.other_allowances_vnd + snap.positive_adjustments_vnd;
     const nextGross = autoGross + nextBaseAdd + nextOtAdd + nextBonus;
-    const totalDeduct = snap.approved_deductions_vnd + snap.advance_deduction_vnd + (snap.late_fine_vnd ?? 0) + nextAdvanceDeduct + nextKpiDeduct + nextUniformDeduct;
+    const totalDeduct = snap.approved_deductions_vnd + snap.advance_deduction_vnd + nextAdvanceDeduct + nextKpiDeduct + nextUniformDeduct;
     const nextNet = Math.max(0, nextGross - totalDeduct);
     const actorId = request.auth!.user.id;
     const updated = await ctx.db.payrollSnapshots.update(id, body.version ?? snap.version, {
@@ -182,7 +182,7 @@ export async function payrollRoutes(app: FastifyInstance, ctx: AppContext) {
     if (period) {
       const allSnaps = ctx.db.payrollSnapshots.filter((s) => s.period_id === period.id);
       const pGross = allSnaps.reduce((s, r) => s + r.gross_vnd, 0);
-      const pDeduct = allSnaps.reduce((s, r) => s + r.approved_deductions_vnd + r.advance_deduction_vnd + (r.late_fine_vnd ?? 0) + (r.manual_advance_deduct_vnd ?? 0) + (r.manual_kpi_deduct_vnd ?? 0) + (r.manual_uniform_deduct_vnd ?? 0), 0);
+      const pDeduct = allSnaps.reduce((s, r) => s + r.approved_deductions_vnd + r.advance_deduction_vnd + (r.manual_advance_deduct_vnd ?? 0) + (r.manual_kpi_deduct_vnd ?? 0) + (r.manual_uniform_deduct_vnd ?? 0), 0);
       const pNet = allSnaps.reduce((s, r) => s + r.net_vnd, 0);
       await ctx.db.payPeriods.update(period.id, period.version, { total_gross_vnd: pGross, total_deductions_vnd: pDeduct, total_net_vnd: pNet }, actorId);
     }
@@ -197,7 +197,9 @@ export async function payrollRoutes(app: FastifyInstance, ctx: AppContext) {
       throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Vi phạm nguyên tắc tách biệt nhiệm vụ (Separation of Duties): Kế toán lập bảng lương không được tự phê duyệt kỳ lương; chỉ Tổng quản trị (ADMIN) độc lập được phép phê duyệt');
     }
     if (before.status !== 'RECONCILE') throw Errors.conflict('Kỳ lương phải ở trạng thái Đối soát (RECONCILE) trước khi phê duyệt');
-    const updated = await ctx.db.payPeriods.update(id, before.version, { status: 'APPROVED', approved_by: actor.id, approved_at: nowIso() }, actor.id);
+    const synced = await recalculatePeriodSnapshots(ctx, before, actor.id, true);
+    if (synced.unreconciled_records_count > 0) throw Errors.badRequest(`Còn ${synced.unreconciled_records_count} nhân sự có công nhưng chưa thiết lập hồ sơ lương hợp lệ. Vui lòng thiết lập lương trước khi phê duyệt.`);
+    const updated = await ctx.db.payPeriods.update(id, synced.version, { status: 'APPROVED', approved_by: actor.id, approved_at: nowIso() }, actor.id);
     await ctx.audit.record(auditContext(request), { action: 'pay_period.approve', entity: 'PAY_PERIODS', entityId: id, before: { status: before.status }, after: { status: updated.status } });
     return sendSuccess(request, 'Ban Quản trị đã phê duyệt kỳ lương thành công', updated);
   });

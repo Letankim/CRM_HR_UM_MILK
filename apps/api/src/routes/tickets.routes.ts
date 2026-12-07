@@ -198,7 +198,7 @@ export async function ticketRoutes(app: FastifyInstance, ctx: AppContext) {
       const t = ctx.db.supportTickets.get(id);
       if (!t || !canAccessTicket(ctx, user, scope, t)) continue;
       const isReq = isTicketRequester(ctx, user, t), isAssigned = isTicketAssignedToUser(ctx, user, scope, t);
-      if (body.action === 'DELETE' && (user.role === 'ADMIN' || user.role === 'HR' || isReq)) { await ctx.db.supportTickets.softDelete(t.id, t.version, user.id); count++; }
+      if (body.action === 'DELETE' && (user.role === 'ADMIN' || (user.role === 'HR' && t.target_department === 'HR') || isReq)) { await ctx.db.supportTickets.softDelete(t.id, t.version, user.id); count++; }
       else if (body.action !== 'DELETE' && (body.action === 'CLOSE' ? (isReq || isAssigned) : isAssigned)) {
         const st = body.action === 'IN_PROGRESS' ? 'IN_PROGRESS' : body.action === 'RESOLVE' ? 'RESOLVED' : 'CLOSED';
         const updated = await ctx.db.supportTickets.update(t.id, t.version, { status: st, resolution_note: body.note || t.resolution_note, resolved_by: st !== 'IN_PROGRESS' ? (t.resolved_by || user.id) : '', resolved_at: st !== 'IN_PROGRESS' ? (t.resolved_at || now) : '', closed_at: st === 'CLOSED' ? now : '' }, user.id);

@@ -8,6 +8,7 @@ import { Errors } from '../lib/errors.js';
 import { paginateAndSort } from '../lib/list-query.js';
 import { sendPaginated, sendSuccess } from '../lib/response.js';
 import { assertBranchAccess, auditContext, requirePermission } from '../plugins/auth-context.js';
+import { SocketEvents } from '../realtime/realtime.js';
 import { queueAccountCreatedEmail } from '../services/action-email-dispatcher.js';
 import { runBackgroundSideEffect } from '../services/background-write.js';
 import { healBranchConsistency, resolveSingleBranchId, syncEmployeeFromAccount } from './account-employee-sync.js';
@@ -194,7 +195,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
       after: { username: created.username, role: created.role, extra_permissions: extraPerms, branch_scope: effectiveBranchScope, status: created.status, email: created.email },
     });
     const mailInfo = queueAccountCreatedEmail(ctx, created, request.auth?.user.email, body.secret);
-    ctx.realtime()?.toRole('ADMIN', 'account:pending', { id: created.id, username: created.username });
+    ctx.realtime()?.toTargets({ roles: ['ADMIN'], excludeUserId: actorId }, SocketEvents.ACCOUNT_PENDING, { id: created.id, username: created.username, actorId });
     reply.code(201);
     const secretNoun = isEmployeeRole(created.role) ? 'mã PIN 6 số' : 'mật khẩu';
     const msg = mailInfo.emailQueued ? `Tạo tài khoản mới thành công (Chờ kích hoạt) — Đã đưa email cấp tài khoản và ${secretNoun} vào hàng đợi gửi tới ${mailInfo.queuedToEmail}` : 'Tạo tài khoản mới thành công, đang chờ Quản trị viên kích hoạt';

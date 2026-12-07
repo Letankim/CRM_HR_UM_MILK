@@ -101,7 +101,7 @@ export function useEmployeeSearchSelect(params?: {
     return lbl.includes(kw);
   }, []);
 
-  const onDropdownVisibleChange = useCallback((open: boolean) => {
+  const onOpenChange = useCallback((open: boolean) => {
     if (!open) setSearchText('');
   }, []);
 
@@ -110,6 +110,6 @@ export function useEmployeeSearchSelect(params?: {
     loading: empQ.isFetching,
     onSearch: setSearchText,
     filterOption,
-    onDropdownVisibleChange,
+    onOpenChange,
   };
 }

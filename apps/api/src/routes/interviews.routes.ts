@@ -163,13 +163,16 @@ export async function interviewRoutes(app: FastifyInstance, ctx: AppContext) {
       if (cand && (body.zalo_account_id || body.candidate_zalo_id)) {
         await ctx.db.candidates.update(cand.id, cand.version, { zalo_account_id: body.zalo_account_id || cand.zalo_account_id, candidate_zalo_id: body.candidate_zalo_id || cand.candidate_zalo_id }, actorId);
       }
-      const allRelatedIds = Array.from(new Set([...before.interviewer_id.split(',').map((s) => s.trim()), ...nextInterviewers].filter(Boolean)));
-      const updatedUserIds = await notifyInterviewParticipants(ctx, actorId, {
-        rawIds: allRelatedIds, branchId: before.branch_id || cand?.branch_pref || 'ALL', interviewId: id, code: cand?.candidate_code || id, kind: 'INTERVIEW_UPDATED',
-        title: `Cập nhật lịch phỏng vấn: ${cand?.full_name ?? before.candidate_id}${cand?.candidate_code ? ` (${cand.candidate_code})` : ''}`,
-        body: `Lịch phỏng vấn ứng viên ${cand?.full_name ?? before.candidate_id} đã được chỉnh sửa sang ${slotLocal} (${nextDuration} phút)${updatedConfirm.reschedule_reason ? ` — Ghi chú: ${updatedConfirm.reschedule_reason}` : ''}. Link họp: ${nextMeet}`,
-      });
-      if (cand) queueInterviewEmails(ctx, { candidate: cand, interview: updatedConfirm, isUpdate: true, interviewerUserIds: updatedUserIds, actorId });
+      const scheduleChanged = isTimeChanged || nextDuration !== (before.duration_minutes || 30) || nextMeet !== before.meet_link || nextInterviewers.join(', ') !== before.interviewer_id;
+      if (scheduleChanged) {
+        const allRelatedIds = Array.from(new Set([...before.interviewer_id.split(',').map((s) => s.trim()), ...nextInterviewers].filter(Boolean)));
+        const updatedUserIds = await notifyInterviewParticipants(ctx, actorId, {
+          rawIds: allRelatedIds, branchId: before.branch_id || cand?.branch_pref || 'ALL', interviewId: id, code: cand?.candidate_code || id, kind: 'INTERVIEW_UPDATED',
+          title: `Cập nhật lịch phỏng vấn: ${cand?.full_name ?? before.candidate_id}${cand?.candidate_code ? ` (${cand.candidate_code})` : ''}`,
+          body: `Lịch phỏng vấn ứng viên ${cand?.full_name ?? before.candidate_id} đã được chỉnh sửa sang ${slotLocal} (${nextDuration} phút)${updatedConfirm.reschedule_reason ? ` — Ghi chú: ${updatedConfirm.reschedule_reason}` : ''}. Link họp: ${nextMeet}`,
+        });
+        if (cand) queueInterviewEmails(ctx, { candidate: cand, interview: updatedConfirm, isUpdate: true, interviewerUserIds: updatedUserIds, actorId });
+      }
       void sweepUpcomingInterviewReminders(ctx).catch(() => undefined);
       await ctx.audit.record(auditContext(request), { action: 'interview.update_status', entity: 'INTERVIEWS', entityId: id, before: { start_at: before.start_at, status: before.status }, after: { start_at: updatedConfirm.start_at, status: updatedConfirm.status } });
       return sendSuccess(request, 'Đã cập nhật lịch phỏng vấn và gửi thông báo đến những người liên quan', { ...updatedConfirm, slotOverlaps: overlaps.slotOverlaps });

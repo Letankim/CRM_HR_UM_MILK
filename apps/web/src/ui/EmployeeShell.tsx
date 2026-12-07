@@ -14,12 +14,13 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { isEmployeeRole, ROLE_LABELS, ROLE_SHORT_LABELS, SYSTEM_CONFIG } from '@umbm/shared';
 import { api } from '@/lib/api';
-import { isUnauthorized, loginPath, useLogout, useMe } from '@/lib/auth';
+import { canAccessPath, isUnauthorized, loginPath, resolveLandingRoute, useLogout, useMe } from '@/lib/auth';
 import { useNotificationSound } from '@/lib/notification-sound';
 import { useRealtime } from '@/lib/realtime';
 import { AhrBrandLockup } from './components/AhrBrandLogo';
 import { ForcePinChangeModal } from './components/ForcePinChangeModal';
 import { HeaderNotificationBell } from './components/HeaderNotificationBell';
+import { RealtimeToastBridge } from './components/RealtimeToastBridge';
 import { SiderFooterHelpAndVersion, USER_GUIDE_HTML_URL } from './components/SiderFooterHelpAndVersion';
 import { UserProfileModal } from './components/UserProfileModal';
 import { BRAND } from './theme';
@@ -57,12 +58,15 @@ export function EmployeeShell({ children }: { children: ReactNode }) {
   const mntQ = useQuery({ queryKey: ['maintenance'], queryFn: () => api.get<{ enabled?: boolean; message?: string }[]>('/admin/maintenance'), enabled: !!data, retry: false });
   const activeMaint = mntQ.data?.[0]?.enabled ? mntQ.data[0] : null;
   const { soundEnabled, setSoundEnabled, toggleSound, playTestSound } = useNotificationSound();
-  useRealtime('employee', !!data, data?.socketToken, data?.user.id);
+  useRealtime('employee', !!data && !data.user.mustChangePin, data?.socketToken, data?.user.id);
 
   useEffect(() => {
     if (isUnauthorized(error) || (!isLoading && !data)) { router.replace(loginPath('employee')); return; }
-  }, [data, error, isLoading, router]);
-  if (isLoading || !data) return <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center' }}><Spin /></div>;
+    if (data && !canAccessPath(data.user, pathname)) {
+      router.replace(resolveLandingRoute(data.user, isEmployeeRole(data.user.role) ? 'employee' : 'backoffice'));
+    }
+  }, [data, error, isLoading, pathname, router]);
+  if (isLoading || !data || !canAccessPath(data.user, pathname)) return <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center' }}><Spin /></div>;
 
   const u = data.user, isEmp = isEmployeeRole(u.role), isInternal = !isEmp, isProbation = u.role === 'THU_VIEC';
   const mobileTabs = isProbation
@@ -106,86 +110,85 @@ export function EmployeeShell({ children }: { children: ReactNode }) {
     </div>
   );
 
-  if (isDesktop) {
-    return (
-      <Layout style={{ minHeight: '100dvh' }}>
-        <Layout.Sider className="umbm-fixed-sider" width={260} collapsedWidth={68} collapsed={collapsed} style={{ borderRight: `1px solid ${BRAND.border}`, position: 'fixed', top: 0, left: 0, bottom: 0, height: '100dvh', maxHeight: '100dvh', overflow: 'hidden', zIndex: 100 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', maxHeight: '100dvh', overflow: 'hidden' }}>
-            <AhrBrandLockup collapsed={collapsed} subtitle="CỔNG NHÂN VIÊN" onClick={() => router.push('/nv')} />
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overscrollBehavior: 'contain', padding: collapsed ? '8px 0' : '6px 4px' }}>
-              <Menu className="umbm-sider-menu" mode="inline" inlineIndent={10} inlineCollapsed={collapsed} defaultOpenKeys={DESKTOP_GROUPS.map((g) => g.key)} items={desktopMenuItems} selectedKeys={[activeDesktopItem.item.key]} style={{ borderInlineEnd: 'none' }} />
-            </div>
-            <SiderFooterHelpAndVersion collapsed={collapsed} versionLabel={versionLabel} />
-          </div>
-        </Layout.Sider>
-
-        <Layout style={{ minWidth: 0, flex: 1, marginLeft: collapsed ? 68 : 260, transition: 'margin-left 0.2s ease' }}>
-          <Layout.Header style={{ borderBottom: `1px solid ${BRAND.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 10, paddingInline: 16 }}>
-            <Flex align="center" gap={12}>
-              <Button size="small" className="umbm-header-pill" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed((c) => !c)} style={{ width: 32, height: 32, borderRadius: 6, borderColor: BRAND.headerControlBorder, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} />
-              <Breadcrumb items={[{ title: 'Cổng Nhân viên' }, { title: activeDesktopItem.group }, { title: <Typography.Text strong style={{ color: '#0F172A', fontSize: 13 }}>{activeDesktopItem.item.label}</Typography.Text> }]} />
-            </Flex>
-            <Flex align="center" gap={10} style={{ lineHeight: 1 }}>
-              <HeaderNotificationBell userId={u.id} portal="employee" soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} playTestSound={playTestSound} />
-              {isInternal && <Button size="small" className="umbm-header-pill" icon={<UserSwitchOutlined />} onClick={() => router.push('/dashboard')} style={{ height: 34, borderRadius: 6, borderColor: BRAND.headerControlBorder, paddingInline: 10, display: 'inline-flex', alignItems: 'center' }}>Về Quản trị</Button>}
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    { key: 'role', icon: <UserSwitchOutlined />, label: `${u.displayName} (${ROLE_LABELS[u.role]})`, disabled: true },
-                    { type: 'divider' },
-                    { key: 'profile', icon: <UserOutlined />, label: 'Hồ sơ cá nhân & Cập nhật thông tin', onClick: () => setProfileTab('info') },
-                    { key: 'password', icon: <KeyOutlined />, label: isEmp ? 'Đổi mã PIN bảo mật (6 số)' : 'Đổi mật khẩu bảo mật', onClick: () => setProfileTab('password') },
-                    { key: 'sound', icon: soundEnabled ? <SoundOutlined /> : <MutedOutlined />, label: `Âm thanh thông báo: ${soundEnabled ? 'Đang bật (Bấm để tắt)' : 'Đang tắt (Bấm để bật)'}`, onClick: toggleSound },
-                    { key: 'sync', icon: <ReloadOutlined />, label: 'Làm mới toàn bộ dữ liệu trang', onClick: () => qc.invalidateQueries() },
-                    { type: 'divider' },
-                    { key: 'logout', icon: <LogoutOutlined />, danger: true, label: 'Đăng xuất hệ thống', onClick: logout },
-                  ],
-                }}
-              >
-                <div className="umbm-header-pill" style={{ height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px 0 6px', border: `1px solid ${BRAND.headerControlBorder}`, borderRadius: 8, cursor: 'pointer', background: '#F8FAFC' }}>
-                  <Avatar size={24} src={u.avatarUrl || undefined} style={{ background: BRAND.primaryBg, color: BRAND.primary, border: '1px solid #93C5FD', fontWeight: 700, fontSize: 11 }}>{(u.displayName || u.username).charAt(0).toUpperCase()}</Avatar>
-                  <Typography.Text strong style={{ fontSize: 12, color: '#0F172A' }}>{u.displayName || u.username}</Typography.Text>
-                  <Tag color="blue" style={{ margin: 0, borderRadius: 4, fontSize: 11, lineHeight: '18px', paddingInline: 6, fontWeight: 600 }}>{ROLE_SHORT_LABELS[u.role]}</Tag>
-                  <DownOutlined style={{ fontSize: 10, color: '#64748B' }} />
-                </div>
-              </Dropdown>
-            </Flex>
-          </Layout.Header>
-          <Layout.Content style={{ padding: 20, width: '100%', maxWidth: '100%', overflowX: 'clip' }}>
-            {activeMaint && <Alert type="warning" banner showIcon style={{ marginBottom: 14 }} message={activeMaint.message || 'Hệ thống đang bảo trì nâng cấp định kỳ.'} />}
-            {children}
-          </Layout.Content>
-        </Layout>
-        <UserProfileModal open={profileTab !== null} initialTab={profileTab ?? 'info'} onClose={() => setProfileTab(null)} />
-        <ForcePinChangeModal app="employee" />
-      </Layout>
-    );
-  }
-
   return (
-    <div style={{ minHeight: '100dvh', background: BRAND.layout, width: '100%', maxWidth: '100vw', overflowX: 'hidden' }}>
-      <div style={{ width: '100%', margin: '0 auto', minHeight: '100dvh', background: BRAND.layout, position: 'relative', paddingBottom: 72, overflowX: 'hidden' }}>
-        <div style={{ display: 'none' }}><HeaderNotificationBell userId={u.id} portal="employee" soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} playTestSound={playTestSound} /></div>
-        {activeMaint && <Alert type="warning" banner showIcon message={activeMaint.message || 'Hệ thống đang bảo trì nâng cấp định kỳ.'} />}
-        {children}
-        <nav className="safe-bottom" style={{ position: 'fixed', bottom: 0, left: 0, width: '100%', background: '#fff', borderTop: `1px solid ${BRAND.border}`, display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', zIndex: 20 }}>
-          {mobileTabs.map((t) => {
-            const active = t.href === '/nv' ? pathname === '/nv' : pathname.startsWith(t.href);
-            return (
-              <Link key={t.href} href={t.href} style={{ minHeight: 56, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 11, fontWeight: active ? 600 : 400, color: active ? BRAND.primary : BRAND.textSecondary, textDecoration: 'none' }}>
-                <span style={{ fontSize: 20, lineHeight: 1, ...(t.primary ? { width: 40, height: 40, borderRadius: 20, background: BRAND.primary, color: '#fff', display: 'grid', placeItems: 'center', marginTop: -14, fontSize: 18 } : {}) }}>{t.icon}</span>
-                {t.label}
-              </Link>
-            );
-          })}
-          <Popover content={mobileMoreMenu} trigger="click" placement="topRight" open={moreOpen} onOpenChange={setMoreOpen}>
-            <div role="button" tabIndex={0} style={{ minHeight: 56, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 11, fontWeight: isMoreActive || moreOpen ? 600 : 400, color: isMoreActive || moreOpen ? BRAND.primary : BRAND.textSecondary, cursor: 'pointer' }}><span style={{ fontSize: 20, lineHeight: 1 }}><AppstoreOutlined /></span>Thêm</div>
-          </Popover>
-        </nav>
-        <UserProfileModal open={profileTab !== null} initialTab={profileTab ?? 'info'} onClose={() => setProfileTab(null)} />
-        <ForcePinChangeModal app="employee" />
-      </div>
-    </div>
+    <>
+      <RealtimeToastBridge userId={u.id} portal="employee" enabled={!u.mustChangePin} />
+      {isDesktop ? (
+        <Layout style={{ minHeight: '100dvh' }}>
+          <Layout.Sider className="umbm-fixed-sider" width={260} collapsedWidth={68} collapsed={collapsed} style={{ borderRight: `1px solid ${BRAND.border}`, position: 'fixed', top: 0, left: 0, bottom: 0, height: '100dvh', maxHeight: '100dvh', overflow: 'hidden', zIndex: 100 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%', maxHeight: '100dvh', overflow: 'hidden' }}>
+              <AhrBrandLockup collapsed={collapsed} subtitle="CỔNG NHÂN VIÊN" onClick={() => router.push('/nv')} />
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overscrollBehavior: 'contain', padding: collapsed ? '8px 0' : '6px 4px' }}>
+                <Menu className="umbm-sider-menu" mode="inline" inlineIndent={10} inlineCollapsed={collapsed} defaultOpenKeys={DESKTOP_GROUPS.map((g) => g.key)} items={desktopMenuItems} selectedKeys={[activeDesktopItem.item.key]} style={{ borderInlineEnd: 'none' }} />
+              </div>
+              <SiderFooterHelpAndVersion collapsed={collapsed} versionLabel={versionLabel} />
+            </div>
+          </Layout.Sider>
+
+          <Layout style={{ minWidth: 0, flex: 1, marginLeft: collapsed ? 68 : 260, transition: 'margin-left 0.2s ease' }}>
+            <Layout.Header style={{ borderBottom: `1px solid ${BRAND.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 10, paddingInline: 16 }}>
+              <Flex align="center" gap={12}>
+                <Button size="small" className="umbm-header-pill" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed((c) => !c)} style={{ width: 32, height: 32, borderRadius: 6, borderColor: BRAND.headerControlBorder, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} />
+                <Breadcrumb items={[{ title: 'Cổng Nhân viên' }, { title: activeDesktopItem.group }, { title: <Typography.Text strong style={{ color: '#0F172A', fontSize: 13 }}>{activeDesktopItem.item.label}</Typography.Text> }]} />
+              </Flex>
+              <Flex align="center" gap={10} style={{ lineHeight: 1 }}>
+                <HeaderNotificationBell userId={u.id} portal="employee" soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} playTestSound={playTestSound} />
+                {isInternal && <Button size="small" className="umbm-header-pill" icon={<UserSwitchOutlined />} onClick={() => router.push('/dashboard')} style={{ height: 34, borderRadius: 6, borderColor: BRAND.headerControlBorder, paddingInline: 10, display: 'inline-flex', alignItems: 'center' }}>Về Quản trị</Button>}
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      { key: 'role', icon: <UserSwitchOutlined />, label: `${u.displayName} (${ROLE_LABELS[u.role]})`, disabled: true },
+                      { type: 'divider' },
+                      { key: 'profile', icon: <UserOutlined />, label: 'Hồ sơ cá nhân & Cập nhật thông tin', onClick: () => setProfileTab('info') },
+                      { key: 'password', icon: <KeyOutlined />, label: isEmp ? 'Đổi mã PIN bảo mật (6 số)' : 'Đổi mật khẩu bảo mật', onClick: () => setProfileTab('password') },
+                      { key: 'sound', icon: soundEnabled ? <SoundOutlined /> : <MutedOutlined />, label: `Âm thanh thông báo: ${soundEnabled ? 'Đang bật (Bấm để tắt)' : 'Đang tắt (Bấm để bật)'}`, onClick: toggleSound },
+                      { key: 'sync', icon: <ReloadOutlined />, label: 'Làm mới toàn bộ dữ liệu trang', onClick: () => qc.invalidateQueries() },
+                      { type: 'divider' },
+                      { key: 'logout', icon: <LogoutOutlined />, danger: true, label: 'Đăng xuất hệ thống', onClick: logout },
+                    ],
+                  }}
+                >
+                  <div className="umbm-header-pill" style={{ height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px 0 6px', border: `1px solid ${BRAND.headerControlBorder}`, borderRadius: 8, cursor: 'pointer', background: '#F8FAFC' }}>
+                    <Avatar size={24} src={u.avatarUrl || undefined} style={{ background: BRAND.primaryBg, color: BRAND.primary, border: '1px solid #93C5FD', fontWeight: 700, fontSize: 11 }}>{(u.displayName || u.username).charAt(0).toUpperCase()}</Avatar>
+                    <Typography.Text strong style={{ fontSize: 12, color: '#0F172A' }}>{u.displayName || u.username}</Typography.Text>
+                    <Tag color="blue" style={{ margin: 0, borderRadius: 4, fontSize: 11, lineHeight: '18px', paddingInline: 6, fontWeight: 600 }}>{ROLE_SHORT_LABELS[u.role]}</Tag>
+                    <DownOutlined style={{ fontSize: 10, color: '#64748B' }} />
+                  </div>
+                </Dropdown>
+              </Flex>
+            </Layout.Header>
+            <Layout.Content style={{ padding: 20, width: '100%', maxWidth: '100%', overflowX: 'clip' }}>
+              {activeMaint && <Alert type="warning" banner showIcon style={{ marginBottom: 14 }} message={activeMaint.message || 'Hệ thống đang bảo trì nâng cấp định kỳ.'} />}
+              {children}
+            </Layout.Content>
+          </Layout>
+        </Layout>
+      ) : (
+        <div style={{ minHeight: '100dvh', background: BRAND.layout, width: '100%', maxWidth: '100vw', overflowX: 'hidden' }}>
+          <div style={{ width: '100%', margin: '0 auto', minHeight: '100dvh', background: BRAND.layout, position: 'relative', paddingBottom: 72, overflowX: 'hidden' }}>
+            <div style={{ display: 'none' }}><HeaderNotificationBell userId={u.id} portal="employee" soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} playTestSound={playTestSound} /></div>
+            {activeMaint && <Alert type="warning" banner showIcon message={activeMaint.message || 'Hệ thống đang bảo trì nâng cấp định kỳ.'} />}
+            {children}
+            <nav className="safe-bottom" style={{ position: 'fixed', bottom: 0, left: 0, width: '100%', background: '#fff', borderTop: `1px solid ${BRAND.border}`, display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', zIndex: 20 }}>
+              {mobileTabs.map((t) => {
+                const active = t.href === '/nv' ? pathname === '/nv' : pathname.startsWith(t.href);
+                return (
+                  <Link key={t.href} href={t.href} style={{ minHeight: 56, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 11, fontWeight: active ? 600 : 400, color: active ? BRAND.primary : BRAND.textSecondary, textDecoration: 'none' }}>
+                    <span style={{ fontSize: 20, lineHeight: 1, ...(t.primary ? { width: 40, height: 40, borderRadius: 20, background: BRAND.primary, color: '#fff', display: 'grid', placeItems: 'center', marginTop: -14, fontSize: 18 } : {}) }}>{t.icon}</span>
+                    {t.label}
+                  </Link>
+                );
+              })}
+              <Popover content={mobileMoreMenu} trigger="click" placement="topRight" open={moreOpen} onOpenChange={setMoreOpen}>
+                <div role="button" tabIndex={0} style={{ minHeight: 56, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 11, fontWeight: isMoreActive || moreOpen ? 600 : 400, color: isMoreActive || moreOpen ? BRAND.primary : BRAND.textSecondary, cursor: 'pointer' }}><span style={{ fontSize: 20, lineHeight: 1 }}><AppstoreOutlined /></span>Thêm</div>
+              </Popover>
+            </nav>
+          </div>
+        </div>
+      )}
+      <UserProfileModal open={profileTab !== null} initialTab={profileTab ?? 'info'} onClose={() => setProfileTab(null)} />
+      <ForcePinChangeModal app="employee" />
+    </>
   );
 }

@@ -61,9 +61,16 @@ export class Realtime {
         const cookies = app.parseCookie(socket.handshake.headers.cookie ?? '');
         const authToken =
           typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : undefined;
-        const token = authToken ?? cookies[ACCESS_COOKIE];
-        if (!token) return next(new Error('UNAUTHORIZED'));
-        const claims = await tokens.verifyAccess(token);
+        const cookieToken = cookies[ACCESS_COOKIE];
+        if (!authToken && !cookieToken) return next(new Error('UNAUTHORIZED'));
+        let claims;
+        if (authToken) {
+          try { claims = await tokens.verifyAccess(authToken); } catch {
+            if (!cookieToken || cookieToken === authToken) throw new Error('UNAUTHORIZED');
+          }
+        }
+        if (!claims && cookieToken) claims = await tokens.verifyAccess(cookieToken);
+        if (!claims) return next(new Error('UNAUTHORIZED'));
         const user = auth.resolveSession(claims);
         if (auth.resolvePinState(user).required) return next(new Error('PIN_CHANGE_REQUIRED'));
         socket.data.userId = user.id;
@@ -114,7 +121,7 @@ export class Realtime {
 
   /** Gửi tới người phụ trách chi nhánh và người có phạm vi ALL. */
   toBranch(branchId: string, event: string, payload: unknown): void {
-    this.toTargets({ branchId, roles: ['ADMIN', 'HR', 'STORE', 'FINANCE'] }, event, payload);
+    this.toTargets({ branchId, roles: ['ADMIN', 'HR', 'STORE'] }, event, payload);
   }
 
   /** Gửi chính xác tới các kết nối khớp (Chi nhánh + Vai trò + Cá nhân), khóa chặt STORE theo đúng chi nhánh phụ trách và loại trừ người tạo. */
@@ -132,7 +139,7 @@ export class Realtime {
       if (!roleSet.has(role)) continue;
       const scope = this.auth.resolveEffectiveBranchScope(liveUser);
       if (role === 'STORE' || role === 'THU_VIEC' || role === 'CHINH_THUC') {
-        if (targetBranch && Array.isArray(scope) && scope.includes(targetBranch)) s.emit(event, payload);
+        if (!targetBranch || (Array.isArray(scope) && scope.includes(targetBranch))) s.emit(event, payload);
         continue;
       }
       if (!targetBranch || scope === 'ALL' || (Array.isArray(scope) && scope.includes(targetBranch))) {

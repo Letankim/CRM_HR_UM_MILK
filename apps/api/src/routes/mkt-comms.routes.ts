@@ -6,7 +6,7 @@ import { Errors } from '../lib/errors.js';
 import { sortNewestFirst } from '../lib/list-query.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
-import { auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
+import { assertBranchAccess, auditContext, requireAuth, requirePermission } from '../plugins/auth-context.js';
 import { dispatchAnnouncement, isScheduledAnnouncementDue, sweepDueScheduledAnnouncements } from '../services/announcement-scheduler.service.js';
 import { enrichDeliveryLog } from '../services/comms-delivery-log-helper.js';
 import { enrichMediaAsset, resolveAnnouncementMediaAttachments } from '../services/comms-media-helper.js';
@@ -111,27 +111,32 @@ export async function mktCommsRoutes(app: FastifyInstance, ctx: AppContext) {
     return sendSuccess(req, deleteRelated && res.deletedAnnouncementsCount > 0 ? `Đã xóa chiến dịch truyền thông và ${res.deletedAnnouncementsCount} bản tin thuộc chiến dịch` : 'Đã xóa chiến dịch truyền thông', res);
   });
   app.post('/api/mkt/announcements', { preHandler: requirePermission(...COMMS_PERMS) }, async (req, reply) => {
-    const body = zAnnouncementBody.parse(req.body), actorId = req.auth!.user.id;
+    const body = zAnnouncementBody.parse(req.body), actorId = req.auth!.user.id, scope = req.auth!.branchScope;
+    const audScope = body.audience_scope || (scope === 'ALL' ? 'ALL' : 'BRANCH'), audTarget = body.audience_target || (scope === 'ALL' ? 'ALL' : (scope[0] ?? ''));
+    if (scope !== 'ALL') { if (audScope !== 'BRANCH') throw Errors.forbidden('Quản lý chi nhánh chỉ được phát bản tin cho chi nhánh của mình'); assertBranchAccess(req, audTarget); }
     const rawStatus = body.status ?? (body.publish_now === false ? (body.scheduled_at ? 'SCHEDULED' : 'DRAFT') : 'SENT');
     const status = rawStatus === 'SCHEDULED' && isScheduledAnnouncementDue(body.scheduled_at) ? 'SENT' : rawStatus;
     const content = body.body || body.body_md || body.summary || '<p>Nội dung bản tin</p>';
-    const created = await ctx.db.announcements.insert({ code: `ANC-${String(ctx.db.announcements.all(true).length + 1).padStart(4, '0')}`, campaign_id: body.campaign_id, title: body.title, summary: body.summary, body: content, cta_label: body.cta_label || 'Xem chi tiết', cta_link: body.cta_link || '/nv/ban-tin', media_ids: body.media_ids || '[]', audience_scope: body.audience_scope || 'ALL', audience_json: JSON.stringify({ scope: body.audience_scope || 'ALL', target: body.audience_target || 'ALL' }), priority: body.priority, requires_ack: Boolean(body.requires_ack), scheduled_at: body.scheduled_at, sent_at: status === 'SENT' ? nowIso() : '', status, approved_by: req.auth!.user.display_name || req.auth!.user.username }, actorId);
+    const created = await ctx.db.announcements.insert({ code: `ANC-${String(ctx.db.announcements.all(true).length + 1).padStart(4, '0')}`, campaign_id: body.campaign_id, title: body.title, summary: body.summary, body: content, cta_label: body.cta_label || 'Xem chi tiết', cta_link: body.cta_link || '/nv/ban-tin', media_ids: body.media_ids || '[]', audience_scope: audScope, audience_json: JSON.stringify({ scope: audScope, target: audTarget }), priority: body.priority, requires_ack: Boolean(body.requires_ack), scheduled_at: body.scheduled_at, sent_at: status === 'SENT' ? nowIso() : '', status, approved_by: req.auth!.user.display_name || req.auth!.user.username }, actorId);
     if (status === 'SENT') await dispatchAnnouncement(ctx, created, actorId);
     await ctx.audit.record(auditContext(req), { action: 'mkt.announcement.create', entity: 'ANNOUNCEMENTS', entityId: created.id, after: { code: created.code, status: created.status } });
     return reply.code(201), sendSuccess(req, status === 'SENT' ? 'Đã phát hành & gửi bản tin tới nhóm người nhận' : status === 'SCHEDULED' ? 'Đã đặt lịch phát thông báo thành công' : 'Đã lưu bản nháp thông báo thành công', created);
   });
 
   app.put('/api/mkt/announcements/:id', { preHandler: requirePermission(...COMMS_PERMS) }, async (req) => {
-    const { id } = req.params as { id: string }, body = zAnnouncementBody.parse(req.body), actorId = req.auth!.user.id, before = ctx.db.announcements.get(id);
+    const { id } = req.params as { id: string }, body = zAnnouncementBody.parse(req.body), actorId = req.auth!.user.id, scope = req.auth!.branchScope, before = ctx.db.announcements.get(id);
     if (!before) throw Errors.notFound('Bản tin nội bộ', id);
     if (!canModify(req.auth!.user, before)) throw Errors.forbidden('Bạn chỉ được phép chỉnh sửa bản tin do chính mình tạo ra (ngoại trừ Quản trị viên)');
+    const audScope = body.audience_scope || before.audience_scope || (scope === 'ALL' ? 'ALL' : 'BRANCH');
+    const audTarget = body.audience_target || (() => { try { return JSON.parse(before.audience_json || '{}').target || 'ALL'; } catch { return 'ALL'; } })();
+    if (scope !== 'ALL') { if (audScope !== 'BRANCH') throw Errors.forbidden('Quản lý chi nhánh chỉ được phát bản tin cho chi nhánh của mình'); assertBranchAccess(req, audTarget); }
     const nextSched = body.scheduled_at ?? before.scheduled_at;
     const rawNextStatus = body.status ?? (body.publish_now === true ? 'SENT' : body.publish_now === false ? (nextSched ? 'SCHEDULED' : 'DRAFT') : before.status);
     const nextStatus = rawNextStatus === 'SCHEDULED' && isScheduledAnnouncementDue(nextSched) ? 'SENT' : rawNextStatus;
     const updated = await ctx.db.announcements.update(id, body.version ?? before.version, {
       campaign_id: body.campaign_id ?? before.campaign_id, title: body.title, summary: body.summary, body: body.body || body.body_md || before.body,
       priority: body.priority, status: nextStatus, scheduled_at: nextSched, sent_at: nextStatus === 'SENT' ? (before.sent_at || nowIso()) : '',
-      audience_scope: body.audience_scope || before.audience_scope, audience_json: JSON.stringify({ scope: body.audience_scope || before.audience_scope || 'ALL', target: body.audience_target || 'ALL' }),
+      audience_scope: audScope, audience_json: JSON.stringify({ scope: audScope, target: audTarget }),
       cta_label: body.cta_label || before.cta_label, cta_link: body.cta_link || before.cta_link, media_ids: body.media_ids ?? before.media_ids, requires_ack: body.requires_ack ?? before.requires_ack,
     }, actorId);
     if (nextStatus === 'SENT') await dispatchAnnouncement(ctx, updated, actorId);

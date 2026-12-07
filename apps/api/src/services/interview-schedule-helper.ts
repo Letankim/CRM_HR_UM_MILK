@@ -1,7 +1,8 @@
-import { ROLE_LABELS, type Role } from '@umbm/shared';
+import { ROLE_LABELS, SYSTEM_CONFIG, type Candidate, type Interview, type Role } from '@umbm/shared';
 import type { AppContext } from '../context.js';
-import { dayjs } from '../lib/time.js';
+import { dayjs, nowIso } from '../lib/time.js';
 import { SocketEvents } from '../realtime/realtime.js';
+import { resolveSystemHrMailbox, resolveUserPersonalRealEmail, webOrigin } from './account-email-dispatcher.js';
 import { parseScheduledAtEpochMs } from './announcement-scheduler.service.js';
 
 export const LEGACY_INTERVIEWER_MAP: Record<string, { role: Role; label: string }> = {
@@ -11,17 +12,8 @@ export const LEGACY_INTERVIEWER_MAP: Record<string, { role: Role; label: string 
 };
 
 export interface InterviewOverlapDetail {
-  interviewId: string;
-  candidateId: string;
-  candidateCode: string;
-  candidateName: string;
-  dateStr: string;
-  startHm: string;
-  endHm: string;
-  durationMinutes: number;
-  interviewerLabel: string;
-  sharesInterviewer: boolean;
-  message: string;
+  interviewId: string; candidateId: string; candidateCode: string; candidateName: string;
+  dateStr: string; startHm: string; endHm: string; durationMinutes: number; interviewerLabel: string; sharesInterviewer: boolean; message: string;
 }
 
 export function parseRawInterviewers(ids?: string[], singleOrArr?: string | string[], fallbackCsv = ''): string[] {
@@ -83,13 +75,8 @@ export function parseInterviewWindowMs(startAtRaw: string, durationMinutes = 30)
   const startVn = dayjs(startMs).tz('Asia/Ho_Chi_Minh');
   const endVn = dayjs(endMs).tz('Asia/Ho_Chi_Minh');
   return {
-    startMs,
-    endMs,
-    durationMinutes: dur,
-    dateStr: startVn.format('YYYY-MM-DD'),
-    dateVi: startVn.format('DD/MM/YYYY'),
-    startHm: startVn.format('HH:mm'),
-    endHm: endVn.format('HH:mm'),
+    startMs, endMs, durationMinutes: dur, dateStr: startVn.format('YYYY-MM-DD'),
+    dateVi: startVn.format('DD/MM/YYYY'), startHm: startVn.format('HH:mm'), endHm: endVn.format('HH:mm'),
   };
 }
 
@@ -143,28 +130,72 @@ export function findInterviewTimeOverlaps(
 }
 
 export async function notifyInterviewParticipants(
-  ctx: AppContext,
-  actorId: string,
+  ctx: AppContext, actorId: string,
   params: { rawIds: string[]; branchId: string; interviewId: string; code: string; title: string; body: string; kind: string },
 ): Promise<string[]> {
   const recipients = resolveInterviewerRecipients(ctx, params.rawIds);
+  const nonActorUsers = recipients.userIds.filter((uid) => uid !== actorId);
+  const link = '/admin/employees?section=recruitment&sub=interviews';
+  const actorRead = actorId && recipients.userIds.includes(actorId) ? JSON.stringify({ [actorId]: nowIso() }) : '';
   const notif = await ctx.db.notifications.insert({
-    recipient_user_id: recipients.userIds.join(','),
-    recipient_role: recipients.userIds.length === 0 ? (recipients.roles.join(',') || 'HR') : '',
-    branch_id: params.branchId || 'ALL',
-    category: 'HR',
-    title: params.title,
-    body: params.body,
-    link: '/admin/employees?section=recruitment&sub=interviews',
-    severity: 'INFO',
-    read_at: '',
-    entity_type: 'INTERVIEWS',
-    entity_id: params.interviewId,
+    recipient_user_id: recipients.userIds.join(','), recipient_role: recipients.userIds.length === 0 ? (recipients.roles.join(',') || 'HR') : '',
+    branch_id: params.branchId || 'ALL', category: 'HR', title: params.title, body: params.body, link,
+    severity: 'INFO', read_at: actorRead, entity_type: 'INTERVIEWS', entity_id: params.interviewId,
   }, actorId);
-  const wsPayload = { kind: params.kind, id: notif.id, code: params.code, title: params.title, summary: params.body, priority: 'NORMAL' };
-  recipients.userIds.filter((uid) => uid !== actorId).forEach((uid) => ctx.realtime()?.toUser(uid, SocketEvents.NOTIFICATION, wsPayload));
+  const wsPayload = { kind: params.kind, id: notif.id, code: params.code, title: params.title, body: params.body, summary: params.body, link, actorId, priority: 'NORMAL' };
+  nonActorUsers.forEach((uid) => ctx.realtime()?.toUser(uid, SocketEvents.NOTIFICATION, wsPayload));
   if (recipients.userIds.length === 0 && recipients.roles.length > 0) {
     ctx.realtime()?.toTargets({ roles: recipients.roles as Role[], excludeUserId: actorId }, SocketEvents.NOTIFICATION, wsPayload);
   }
   return recipients.userIds;
+}
+
+export async function notifyInterviewRsvpResponse(
+  ctx: AppContext,
+  params: { iv: Interview; cand?: Candidate; action: 'CONFIRM' | 'RESCHEDULE'; reason?: string },
+): Promise<void> {
+  const { iv, cand, action, reason } = params;
+  const isReschedule = action === 'RESCHEDULE';
+  const candName = cand ? `${cand.full_name}${cand.candidate_code ? ` (${cand.candidate_code})` : ''}` : iv.candidate_id;
+  const slot = iv.start_at.slice(0, 16).replace('T', ' '), link = '/admin/employees?section=recruitment&sub=interviews';
+  const title = isReschedule ? `Ứng viên xin dời lịch phỏng vấn: ${candName}` : `Ứng viên đã xác nhận tham gia phỏng vấn: ${candName}`;
+  const body = isReschedule
+    ? `${candName} xin dời lịch phỏng vấn lúc ${slot}. Lý do: ${reason || 'Xin sắp xếp lại khung giờ'}.`
+    : `${candName} đã xác nhận sẽ tham gia buổi phỏng vấn lúc ${slot}.`;
+  const recipients = resolveInterviewerRecipients(ctx, parseRawInterviewers(undefined, iv.interviewer_id));
+  const notif = await ctx.db.notifications.insert({
+    recipient_user_id: recipients.userIds.join(','),
+    recipient_role: recipients.userIds.length === 0 ? (recipients.roles.join(',') || 'HR') : '',
+    branch_id: iv.branch_id || cand?.branch_pref || 'ALL',
+    category: 'HR', title, body, link, severity: isReschedule ? 'WARNING' : 'INFO',
+    read_at: '', entity_type: 'INTERVIEWS', entity_id: `${iv.id}_RSVP_${action}_v${iv.version}`,
+  }, 'candidate-rsvp');
+  const wsPayload = { id: notif.id, kind: `INTERVIEW_RSVP_${action}`, interviewId: iv.id, code: cand?.candidate_code || iv.id, title, body, summary: body, link, actorId: 'candidate-rsvp' };
+  if (recipients.userIds.length > 0) ctx.realtime()?.toTargets({ userIds: recipients.userIds }, SocketEvents.NOTIFICATION, wsPayload);
+  else ctx.realtime()?.toTargets({ roles: ['HR'] }, SocketEvents.NOTIFICATION, wsPayload);
+  const seen = new Set<string>(), origin = webOrigin(ctx);
+  for (const uid of recipients.userIds) {
+    const u = ctx.db.users.get(uid), to = u ? resolveUserPersonalRealEmail(ctx, u) : '';
+    if (!u || !to || seen.has(to)) continue;
+    seen.add(to);
+    ctx.email.enqueue({
+      to, template: 'INTERVIEW_INVITATION', subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`,
+      recipientName: `${u.display_name || u.username} (${ROLE_LABELS[u.role]})`, referenceCode: `RSVP-${cand?.candidate_code || iv.id.slice(-6)}`,
+      summary: body, metadata: [{ label: 'Ứng viên', value: candName }, { label: 'Lịch phỏng vấn', value: slot }, { label: 'Phản hồi RSVP', value: isReschedule ? 'Xin dời lịch phỏng vấn' : 'Đã xác nhận tham gia' }, ...(reason ? [{ label: 'Lý do xin dời', value: reason }] : [])],
+      actionLabel: 'Mở Quản lý Lịch phỏng vấn', actionUrl: `${origin}${link}`,
+    }, { dedupeKey: `iv_rsvp:${iv.id}:${action}:v${iv.version}:${to}` });
+  }
+  if (seen.size === 0) {
+    const fallback = resolveSystemHrMailbox(ctx);
+    if (fallback) {
+      seen.add(fallback);
+      ctx.email.enqueue({
+        to: fallback, template: 'INTERVIEW_INVITATION', subject: `${SYSTEM_CONFIG.emailSubjectPrefix} ${title}`,
+        recipientName: 'Phòng Nhân sự (HR)', referenceCode: `RSVP-${cand?.candidate_code || iv.id.slice(-6)}`,
+        summary: body, metadata: [{ label: 'Ứng viên', value: candName }, { label: 'Lịch phỏng vấn', value: slot }, { label: 'Phản hồi RSVP', value: isReschedule ? 'Xin dời lịch phỏng vấn' : 'Đã xác nhận tham gia' }],
+        actionLabel: 'Mở Quản lý Lịch phỏng vấn', actionUrl: `${origin}${link}`,
+      }, { dedupeKey: `iv_rsvp:${iv.id}:${action}:v${iv.version}:${fallback}` });
+    }
+  }
+  if (seen.size > 0) void ctx.email.processQueueBatch(Math.min(6, seen.size));
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Badge, Button, Card, Col, Empty, Flex, Input, Row, Select, Space, Statistic, Tag, Typography } from 'antd';
+import { Alert, App, Badge, Button, Card, Col, Empty, Flex, Input, Row, Select, Space, Statistic, Tag, Typography } from 'antd';
 import {
   CheckCircleOutlined, ClockCircleOutlined, DownloadOutlined, EyeOutlined, FileExcelOutlined,
   SafetyCertificateOutlined, SearchOutlined, WarningOutlined,
@@ -8,7 +8,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, ApiClientError } from '@/lib/api';
 import { exportToExcel } from '@/lib/export-excel';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { StatusTag } from '../StatusTag';
@@ -28,6 +28,7 @@ interface Props {
  */
 export function PayrollAttendanceReconcileCard({ period, onOpenPayslip }: Props) {
   const qc = useQueryClient();
+  const { message } = App.useApp();
   const [searchInput, setSearchInput] = useState('');
   const debouncedQ = useDebouncedValue(searchInput, 400);
   const [branchFilter, setBranchFilter] = useState('ALL');
@@ -81,35 +82,27 @@ export function PayrollAttendanceReconcileCard({ period, onOpenPayslip }: Props)
   const openAllMissing = () => { setInspectEmp(null); setMissingModalOpen(true); };
 
   const handleExport = async () => {
-    const sp = new URLSearchParams({ page: '1', per_page: '500' });
-    if (branchFilter !== 'ALL') sp.set('branch_id', branchFilter);
-    if (anomalyFilter !== 'ALL') sp.set('anomaly', anomalyFilter);
-    if (debouncedQ.trim()) sp.set('q', debouncedQ.trim());
-    const res = await api.list<PayrollSnapshotItem>(`/admin/payroll/periods/${period.id}/snapshots?${sp.toString()}`);
-    exportToExcel({
-      fileName: `UB_Bang_Cham_Cong_Doi_Soat_${period.period_code ?? 'KY_LUONG'}.xls`,
-      sheetTitle: `BẢNG CHẤM CÔNG & ĐỐI SOÁT CÔNG KỲ LƯƠNG — ${period.name ?? ''}`,
-      subtitle: `Từ ${period.from_date ?? ''} đến ${period.to_date ?? ''} · Chỉ tính lương trên dữ liệu công đã xác nhận`,
-      columns: [
-        { header: 'Mã NV', key: 'employeeCode' },
-        { header: 'Họ và tên', key: 'fullName' },
-        { header: 'Chi nhánh', key: 'branchName' },
-        { header: 'Số ca công', key: 'totalShiftsCount', align: 'right' },
-        { header: 'Giờ tiêu chuẩn', key: 'standardHours', align: 'right' },
-        { header: 'Giờ thực tế xác nhận', key: 'actualHours', align: 'right' },
-        { header: 'Giờ thử việc', key: 'probationHours', align: 'right' },
-        { header: 'Giờ chính thức', key: 'officialHours', align: 'right' },
-        { header: 'Giờ OT', key: 'otHours', align: 'right' },
-        { header: 'Lượt đi trễ', key: 'lateCount', align: 'right' },
-        { header: 'Thiếu Vào/Ra hoặc Vắng', key: 'missingCheckoutCount', align: 'right' },
-        { header: 'Đơn bù công chờ duyệt', key: 'pendingAdjCount', align: 'right' },
-        { header: 'Trạng thái đối soát', key: 'reconcileStatus' },
-      ],
-      rows: res.data.map((r) => ({
-        ...r,
-        reconcileStatus: r.hasAnomaly ? 'Cần kiểm tra bổ sung công' : 'Đã khớp công hợp lệ',
-      })),
-    });
+    try {
+      const sp = new URLSearchParams({ page: '1', per_page: '500' });
+      if (branchFilter !== 'ALL') sp.set('branch_id', branchFilter);
+      if (anomalyFilter !== 'ALL') sp.set('anomaly', anomalyFilter);
+      if (debouncedQ.trim()) sp.set('q', debouncedQ.trim());
+      const res = await api.list<PayrollSnapshotItem>(`/admin/payroll/periods/${period.id}/snapshots?${sp.toString()}`);
+      exportToExcel({
+        fileName: `UB_Bang_Cham_Cong_Doi_Soat_${period.period_code ?? 'KY_LUONG'}.xls`,
+        sheetTitle: `BẢNG CHẤM CÔNG & ĐỐI SOÁT CÔNG KỲ LƯƠNG — ${period.name ?? ''}`,
+        subtitle: `Từ ${period.from_date ?? ''} đến ${period.to_date ?? ''} · Chỉ tính lương trên dữ liệu công đã xác nhận`,
+        columns: [
+          { header: 'Mã NV', key: 'employeeCode' }, { header: 'Họ và tên', key: 'fullName' }, { header: 'Chi nhánh', key: 'branchName' },
+          { header: 'Số ca công', key: 'totalShiftsCount', align: 'right' }, { header: 'Giờ tiêu chuẩn', key: 'standardHours', align: 'right' },
+          { header: 'Giờ thực tế xác nhận', key: 'actualHours', align: 'right' }, { header: 'Giờ thử việc', key: 'probationHours', align: 'right' },
+          { header: 'Giờ chính thức', key: 'officialHours', align: 'right' }, { header: 'Giờ OT', key: 'otHours', align: 'right' },
+          { header: 'Lượt đi trễ', key: 'lateCount', align: 'right' }, { header: 'Thiếu Vào/Ra hoặc Vắng', key: 'missingCheckoutCount', align: 'right' },
+          { header: 'Đơn bù công chờ duyệt', key: 'pendingAdjCount', align: 'right' }, { header: 'Trạng thái đối soát', key: 'reconcileStatus' },
+        ],
+        rows: res.data.map((r) => ({ ...r, reconcileStatus: r.hasAnomaly ? 'Cần kiểm tra bổ sung công' : 'Đã khớp công hợp lệ' })),
+      });
+    } catch (e) { message.error(e instanceof ApiClientError ? e.message : 'Xuất bảng công Excel thất bại'); }
   };
 
   return (
@@ -154,7 +147,7 @@ export function PayrollAttendanceReconcileCard({ period, onOpenPayslip }: Props)
         </Flex>
 
         <SelectableTable<PayrollSnapshotItem>
-          size="small" rowKey="employeeId" loading={snapshotsQ.isLoading || snapshotsQ.isFetching} dataSource={rows} onRowClick={onOpenPayslip}
+          size="small" rowKey="employeeId" loading={snapshotsQ.isLoading || (snapshotsQ.isFetching && !snapshotsQ.data)} dataSource={rows} onRowClick={onOpenPayslip}
           bulkActions={[{ key: 'export', label: 'Xuất Excel nhân sự đã chọn', icon: <DownloadOutlined />, onClick: (sel) => exportToExcel({ fileName: `UB_Bang_Cham_Cong_Chon_${period.period_code ?? 'KY_LUONG'}.xls`, sheetTitle: `BẢNG CHẤM CÔNG & ĐỐI SOÁT CÔNG — ${period.name ?? ''}`, rows: sel.map((r) => ({ ...r, reconcileStatus: r.hasAnomaly ? 'Cần kiểm tra bổ sung công' : 'Đã khớp công hợp lệ' })), columns: [{ header: 'Mã NV', key: 'employeeCode' }, { header: 'Họ và tên', key: 'fullName' }, { header: 'Chi nhánh', key: 'branchName' }, { header: 'Số ca công', key: 'totalShiftsCount', align: 'right' }, { header: 'Giờ thực tế', key: 'actualHours', align: 'right' }, { header: 'Trạng thái đối soát', key: 'reconcileStatus' }] }) }]}
           pagination={{
             current: page, pageSize: perPage, total: totalCount,

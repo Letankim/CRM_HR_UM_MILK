@@ -52,16 +52,21 @@ export class PostgresOutboxWorker {
 
   start(): void {
     this.stopped = false;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      if (this.isPgOnline()) void this.flushBatch().catch(() => undefined);
-    }, this.intervalMs);
-    this.timer.unref();
+    if (this.timer) clearTimeout(this.timer);
+    const schedule = (delayMs: number) => {
+      if (this.stopped) return;
+      this.timer = setTimeout(async () => {
+        const processed = this.isPgOnline() ? await this.flushBatch().catch(() => 0) : 0;
+        schedule(processed > 0 ? this.intervalMs : Math.max(this.intervalMs, 60_000));
+      }, delayMs);
+      this.timer.unref();
+    };
+    schedule(this.intervalMs);
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (this.wakeTimer) { clearTimeout(this.wakeTimer); this.wakeTimer = null; }
   }
 

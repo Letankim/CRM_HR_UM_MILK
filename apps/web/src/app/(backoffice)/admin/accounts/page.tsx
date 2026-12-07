@@ -168,7 +168,7 @@ function AccountsView() {
       />
       <DataTableCard<AccountRowItem>
         columns={columns} dataSource={query.data?.data} meta={query.data?.meta}
-        loading={query.isLoading || query.isFetching || manualRefreshing}
+        loading={query.isLoading || (query.isFetching && !query.data) || manualRefreshing}
         codeExtractor={(r) => r.employeeId || 'Nội bộ'}
         onPageChange={(nextPage, nextSize) => { setPage(nextPage); setPerPage(nextSize); }}
         onRowClick={setDetailRow} bulkActions={bulkActions}

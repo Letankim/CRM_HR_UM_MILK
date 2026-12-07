@@ -175,7 +175,7 @@ export async function attendanceRoutes(app: FastifyInstance, ctx: AppContext) {
       if (curEmp) await ctx.db.employees.update(curEmp.id, curEmp.version, { attendance_credit_points: (curEmp.attendance_credit_points ?? 0) + SYSTEM_CONFIG.defaults.adjustmentCreditPerValidShift }, request.auth!.user.id);
     }
     const reqAuditCtx = auditContext(request);
-    ctx.realtime()?.toBranch(branch.id, 'attendance:event', { id: created.id, type: created.type, result, distanceM, lateMinutes, earlyLeaveMinutes, message: '' });
+    ctx.realtime()?.toBranch(branch.id, 'attendance:event', { entityId: created.id, branchId: branch.id, id: created.id, type: created.type, kind: created.type, result, distanceM, lateMinutes, earlyLeaveMinutes, message: '' });
     await runBackgroundSideEffect(() => ctx.audit.record(reqAuditCtx, { action: checkType === 'CHECK_IN' ? 'attendance.check_in' : 'attendance.check_out', entity: 'ATTENDANCE_EVENTS', entityId: created.id, after: { type: created.type, distance_m: distanceM, within_radius: withinRadius, result, late_minutes: lateMinutes, late_fine_tier: fine.tier, late_fine_vnd: fine.fineVnd, early_leave_minutes: earlyLeaveMinutes } }));
     return reply.code(201), sendSuccess(request, `Điểm danh ${checkType === 'CHECK_IN' ? 'vào ca' : 'ra ca'} thành công (${punc.punctualityLabel}${fineNote} · GPS ${distanceM}m)`, mapAttendanceEvent(created, ctx));
     } finally {

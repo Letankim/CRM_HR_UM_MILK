@@ -146,7 +146,7 @@ export function AccountAuditHistoryTab({ accountId }: { accountId: string }) {
   });
 
   if (historyQuery.isLoading) {
-    return <div style={{ padding: 32, textAlign: 'center' }}><Spin tip="Đang tải lịch sử thay đổi quyền..." /></div>;
+    return <div style={{ padding: 32, textAlign: 'center' }}><Spin tip="Đang tải lịch sử thay đổi quyền..."><div style={{ padding: 24 }} /></Spin></div>;
   }
 
   const rows = historyQuery.data ?? [];

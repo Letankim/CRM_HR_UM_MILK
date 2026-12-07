@@ -7,7 +7,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import dayjs from 'dayjs';
 import { TABLE_DISPLAY_LABELS, type Health } from '@umbm/shared';
-import { api } from '@/lib/api';
+import { api, ApiClientError } from '@/lib/api';
 import { useCan } from '@/lib/auth';
 import { PageHeader } from '@/ui/PageHeader';
 import { StatusTag } from '@/ui/StatusTag';
@@ -70,6 +70,8 @@ function IntegrationsView() {
       qc.setQueryData(['integrations', 'health'], fresh);
       await qc.invalidateQueries({ queryKey: ['integrations'], predicate: (item) => item.queryKey[1] !== 'health' });
       message.success('Đã cập nhật trạng thái tích hợp mới nhất');
+    } catch (e) {
+      message.error(e instanceof ApiClientError ? e.message : 'Kiểm tra và làm mới thất bại');
     } finally {
       hide();
       setRefreshing(false);

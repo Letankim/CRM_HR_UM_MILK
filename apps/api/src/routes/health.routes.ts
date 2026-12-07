@@ -12,6 +12,7 @@ import { Errors } from '../lib/errors.js';
 import { sendSuccess } from '../lib/response.js';
 import { nowIso } from '../lib/time.js';
 import { auditContext, requirePermission } from '../plugins/auth-context.js';
+import { resolveUserPersonalRealEmail } from '../services/account-email-dispatcher.js';
 import { rehomeMisplacedPartitionRecords } from '../services/partition-rehome.service.js';
 
 const zPreviewQuery = z.object({
@@ -129,8 +130,8 @@ export async function healthRoutes(app: FastifyInstance, ctx: AppContext) {
     await Promise.all([ctx.db.users.refreshIfIdle(), ctx.db.employees.refreshIfIdle(), ctx.db.branches.refreshIfIdle(), ctx.db.payRates.refreshIfIdle(), ctx.db.deadLetters.refreshIfIdle(), ctx.db.operationJournal.refreshIfIdle(), ...ctx.db.monthlyStores().map((m) => m.store.refreshIfIdle())]);
     const report = await ctx.reconciliation.scanAndRepair({ autoFix: true, actorId });
     await ctx.audit.record(auditContext(request), { action: 'system.reconcile', entity: 'SYSTEM', entityId: 'reconcile', after: report.summary });
-    const actorUser = request.auth!.user;
-    ctx.email.enqueue({ to: actorUser.email || `${actorUser.username}@umbomilk.vn`, template: 'SYSTEM_RECONCILIATION_REPORT', recipientName: actorUser.display_name, referenceCode: `REC-${nowIso().slice(0, 10)}`, summary: `Báo cáo đối soát toàn vẹn dữ liệu: Quét ${report.summary.tablesScanned} bảng (${report.summary.rowsScanned} bản ghi), phát hiện ${report.summary.issuesFound} điểm lệch, đã tự động sửa ${report.summary.autoRepaired} mục.`, metadata: [{ label: 'Số bảng / dòng đã quét', value: `${report.summary.tablesScanned} bảng (${report.summary.rowsScanned} dòng)` }, { label: 'Điểm lệch / Tự động sửa', value: `${report.summary.issuesFound} phát hiện / ${report.summary.autoRepaired} đã sửa` }, { label: 'Trạng thái toàn vẹn', value: report.status === 'ok' ? 'Đạt chuẩn 100%' : 'Cần kiểm tra' }] });
+    const actorUser = request.auth!.user, reportTo = resolveUserPersonalRealEmail(ctx, actorUser);
+    if (reportTo) ctx.email.enqueue({ to: reportTo, template: 'SYSTEM_RECONCILIATION_REPORT', recipientName: actorUser.display_name, referenceCode: `REC-${nowIso().slice(0, 10)}`, summary: `Báo cáo đối soát toàn vẹn dữ liệu: Quét ${report.summary.tablesScanned} bảng (${report.summary.rowsScanned} bản ghi), phát hiện ${report.summary.issuesFound} điểm lệch, đã tự động sửa ${report.summary.autoRepaired} mục.`, metadata: [{ label: 'Số bảng / dòng đã quét', value: `${report.summary.tablesScanned} bảng (${report.summary.rowsScanned} dòng)` }, { label: 'Điểm lệch / Tự động sửa', value: `${report.summary.issuesFound} phát hiện / ${report.summary.autoRepaired} đã sửa` }, { label: 'Trạng thái toàn vẹn', value: report.status === 'ok' ? 'Đạt chuẩn 100%' : 'Cần kiểm tra' }] });
     return sendSuccess(request, `Hoàn tất đối soát dữ liệu: phát hiện ${report.summary.issuesFound} điểm lệch, đã tự động sửa ${report.summary.autoRepaired} mục`, report);
   });
 

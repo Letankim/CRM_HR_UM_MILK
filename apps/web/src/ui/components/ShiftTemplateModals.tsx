@@ -71,7 +71,7 @@ export function ShiftTemplateModals({
 
       <Modal
         width={720} title={editingShift ? `Sửa Mẫu Ca — ${editingShift.name}` : 'Thêm Mẫu Ca Làm Việc Mới'}
-        open={shiftModalOpen} onOk={async () => onSaveShift(await shiftForm.validateFields())} onCancel={onCloseShiftModal}
+        open={shiftModalOpen} onOk={async () => { try { onSaveShift(await shiftForm.validateFields()); } catch { /* invalid */ } }} onCancel={onCloseShiftModal}
         okText={editingShift ? 'Lưu cập nhật' : 'Thêm mẫu ca'} cancelText="Hủy bỏ"
         okButtonProps={{ icon: editingShift ? <SaveOutlined /> : <PlusOutlined /> }} cancelButtonProps={{ icon: <CloseOutlined /> }}
         confirmLoading={savingShift} forceRender
@@ -104,7 +104,7 @@ export function ShiftTemplateModals({
 
       <Modal
         width={720} title={editingRule ? 'Chỉnh sửa Định biên Nhân sự Theo Ca' : 'Thiết lập Định biên Nhân sự Theo Ca'}
-        open={ruleModalOpen} onOk={async () => onSaveRule(await ruleForm.validateFields())} onCancel={onCloseRuleModal}
+        open={ruleModalOpen} onOk={async () => { try { onSaveRule(await ruleForm.validateFields()); } catch { /* invalid */ } }} onCancel={onCloseRuleModal}
         okText={editingRule ? 'Lưu cập nhật' : 'Lưu định biên'} cancelText="Hủy bỏ"
         okButtonProps={{ icon: <SaveOutlined /> }} cancelButtonProps={{ icon: <CloseOutlined /> }}
         confirmLoading={savingRule} forceRender
