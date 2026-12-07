@@ -47,11 +47,17 @@ export function ExamFullscreenModal({ attempt, testRecord, onClose, onSubmitted 
     } catch { /* ignore */ }
   }, []);
 
+  const answersRef = useRef(answers);
+  answersRef.current = answers;
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+
   const doSubmit = useCallback(async (isAuto = false) => {
-    if (!attempt || submitting) return;
+    if (!attempt || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
-      const res = await api.post<Record<string, unknown>>(`/tests/attempts/${attempt.id}/submit`, { answers, version: Number(attempt.version ?? 1) });
+      const res = await api.post<Record<string, unknown>>(`/tests/attempts/${attempt.id}/submit`, { answers: answersRef.current, version: Number(attempt.version ?? 1) });
       await exitBrowserFullscreen();
       message.success(isAuto ? `Hết giờ làm bài! Hệ thống tự động thu bài — Điểm: ${res.score_percent ?? 0}%` : `Nộp bài thành công! Điểm số: ${res.score_percent ?? 0}% (${res.passed ? 'ĐẠT' : 'CHƯA ĐẠT'})`);
       onClose();
@@ -59,9 +65,10 @@ export function ExamFullscreenModal({ attempt, testRecord, onClose, onSubmitted 
     } catch (e) {
       message.error(e instanceof ApiClientError ? e.message : 'Không thể nộp bài kiểm tra');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [attempt, answers, submitting, exitBrowserFullscreen, message, onClose, onSubmitted]);
+  }, [attempt, exitBrowserFullscreen, message, onClose, onSubmitted]);
 
   useEffect(() => {
     if (!attempt) return;

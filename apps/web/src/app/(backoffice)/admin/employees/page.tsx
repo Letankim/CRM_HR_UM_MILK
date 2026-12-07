@@ -92,7 +92,7 @@ function EmployeesView() {
     router.replace(`/admin/employees${sp.size ? `?${sp}` : ''}`);
   };
 
-  const { bulkActions, decisionModalElement } = useEmployeesBulkActions({ canManage, canPromote });
+  const { bulkActions, decisionModalElement } = useEmployeesBulkActions({ canManage, canPromote, canSeeSalary });
 
   const columns = useMemo(
     () =>

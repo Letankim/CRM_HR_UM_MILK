@@ -1,7 +1,7 @@
 import type { AttendanceAdjustment, AttendanceEvent, Employee, LeaveRequest, ShiftAssignment, ShiftSwap } from '@umbm/shared';
 import type { Database } from '../data/database.js';
 import { Errors } from '../lib/errors.js';
-import { dayjs } from '../lib/time.js';
+import { dayjs, nowIso, vnNow } from '../lib/time.js';
 import { singleFlight, tolerantWrite } from './background-write.js';
 import { readPartitionRegistry } from './data-partition.service.js';
 import { extractMonthKeyFromDate, findPartitionAwareRecord, getCachedPartitionStore, insertPartitionAwareRecord, updatePartitionAwareRecord } from './partition-write-router.js';
@@ -11,8 +11,8 @@ type SweepResult = { markedAbsent: number; restoredCompleted: number };
 const sweepsInFlight = new WeakMap<Database, Promise<SweepResult>>();
 
 export function getVnNowDateAndHm(): { todayStr: string; nowHm: string } {
-  const vnNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-  return { todayStr: dayjs(vnNow).format('YYYY-MM-DD'), nowHm: dayjs(vnNow).format('HH:mm') };
+  const now = vnNow();
+  return { todayStr: now.format('YYYY-MM-DD'), nowHm: now.format('HH:mm') };
 }
 
 export function sweepExpiredShiftsAndMarkAbsent(
@@ -202,6 +202,6 @@ export async function clearShiftAttendanceOnWorkflowOverride(db: Database, shift
     await evStore.softDelete(ev.id, ev.version, actorId);
   }
   for (const adj of adjStore.filter((a) => a.status !== 'REJECTED' && (a.assignment_id === shift.id || (matchEmp(a.employee_id) && a.work_date === shift.work_date && a.shift_code === shift.shift_code)))) {
-    await adjStore.update(adj.id, adj.version, { status: 'REJECTED', decided_by: actorId, decision_reason: reason, decided_at: new Date().toISOString() }, actorId);
+    await adjStore.update(adj.id, adj.version, { status: 'REJECTED', decided_by: actorId, decision_reason: reason, decided_at: nowIso() }, actorId);
   }
 }

@@ -106,11 +106,15 @@ export function DashboardBranchAndShiftOverview({
       let present = 0, notCheckedIn = 0, absent = 0;
       const presentNames: string[] = [], notCheckedInNames: string[] = [];
       for (const s of bTodayShifts) {
+        if (s.status === 'ON_LEAVE' || s.dayType === 'OFF') continue;
         const empName = String(s.employeeName || s.employeeCode || 'NV');
         const attCol = String(s.attendanceStatusColor || '');
         const hasCheckIn = attCol === 'green' || attCol === 'processing' || attCol === 'volcano' || s.status === 'COMPLETED';
+        const startAt = String(s.startAt || '07:00');
+        const endAt = String(s.endAt || '12:00');
+        const isOvernight = endAt < startAt;
         if (hasCheckIn) { present += 1; presentNames.push(empName); }
-        else if (s.status === 'ABSENT' || nowHm > String(s.endAt || '12:00')) absent += 1;
+        else if (s.status === 'ABSENT' || (!isOvernight && nowHm > endAt)) absent += 1;
         else { notCheckedIn += 1; notCheckedInNames.push(empName); }
       }
       const offCount = leaves.filter((l) => l.branch_id === b.id).length;
@@ -125,7 +129,8 @@ export function DashboardBranchAndShiftOverview({
       };
     });
 
-    const newHireCount = emps.filter((e) => e.stage === 'NEW' || e.status === 'PENDING_ACTIVATION').length + pendingAccountsCount;
+    const pendingEmpCount = emps.filter((e) => e.stage === 'NEW' || e.status === 'PENDING_ACTIVATION').length;
+    const newHireCount = Math.max(pendingEmpCount, pendingAccountsCount);
     return { branchRows: rows, totals: { totalStaff: emps.length, newHireCount, presentTotal, notCheckedInTotal, absentTotal, offTodayTotal, understaffedBranches } };
   }, [branchesQ.data, employeesQ.data, shiftsQ.data, leavesQ.data, branchFilter, stageFilter, periodFilter, todayStr, nowHm, pendingAccountsCount]);
 

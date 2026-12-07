@@ -67,6 +67,7 @@ export function BranchFormModal({
     if (!open || (prev.open && prev.editingId === editing?.id)) return;
     setActiveTab('info');
     if (editing) {
+      form.resetFields();
       form.setFieldsValue({
         code: editing.code, name: editing.name, address: editing.address,
         lat: editing.lat, lng: editing.lng, radius_m: editing.radiusM, max_accuracy_m: editing.maxAccuracyM,

@@ -12,7 +12,10 @@ import {
 import type { Database } from '../data/database.js';
 import { Errors } from '../lib/errors.js';
 import { dayjs, nowIso, todayLocal } from '../lib/time.js';
+import { singleFlight } from './background-write.js';
 import { getOperationSettings } from './operations-settings.service.js';
+
+const legacyProfilesInFlight = new WeakMap<Database, Promise<void>>();
 
 /**
  * Dịch vụ Hồ sơ lương cá nhân (effective-dated).
@@ -51,25 +54,27 @@ export function profilesOf(db: Database, employeeId: string): PayRate[] {
 }
 
 /** Tự động đồng bộ dòng PAY_RATES cho hồ sơ nhân sự cũ / hệ thống có sẵn base_hourly_rate_vnd nhưng chưa có bản ghi PAY_RATES */
-export async function ensureLegacySalaryProfiles(db: Database, actorId = 'system-sync'): Promise<void> {
-  const allRates = db.payRates.all(true);
-  const opSettings = getOperationSettings(db);
-  for (const emp of db.employees.all()) {
-    if ((emp.base_hourly_rate_vnd ?? 0) < 10_000) continue;
-    if (allRates.some((r) => matchesEmployeeRef(emp, emp.id, r.employee_id))) continue;
-    await db.payRates.insert({
-      employee_id: emp.id, rate_type: 'HOURLY', amount_vnd: Math.round(emp.base_hourly_rate_vnd),
-      effective_from: normDate(emp.probation_start) || '2026-01-01', effective_to: '',
-      approved_by: actorId, approved_at: nowIso(), stage: emp.stage, staff_group: emp.staff_group || 'BARISTA',
-      ot_multiplier: SYSTEM_CONFIG.defaults.overtimeMultiplier, night_shift_allowance_vnd: 0,
-      attendance_bonus_vnd: 0, meal_allowance_per_shift_vnd: 0, transport_allowance_vnd: 0,
-      responsibility_allowance_vnd: 0, other_allowance_vnd: 0,
-      probation_percent: SYSTEM_CONFIG.defaults.probationSalaryPercent,
-      standard_work_days: opSettings.standardWorkDaysPerMonth,
-      standard_hours_per_day: opSettings.standardHoursPerDay,
-      status: 'ACTIVE', change_reason: 'Đồng bộ hồ sơ lương ban đầu từ hồ sơ nhân sự', previous_rate_id: '', note: '',
-    }, actorId);
-  }
+export function ensureLegacySalaryProfiles(db: Database, actorId = 'system-sync'): Promise<void> {
+  return singleFlight(legacyProfilesInFlight, db, async () => {
+    const allRates = db.payRates.all(true);
+    const opSettings = getOperationSettings(db);
+    for (const emp of db.employees.all()) {
+      if ((emp.base_hourly_rate_vnd ?? 0) < 10_000) continue;
+      if (allRates.some((r) => matchesEmployeeRef(emp, emp.id, r.employee_id))) continue;
+      await db.payRates.insert({
+        employee_id: emp.id, rate_type: 'HOURLY', amount_vnd: Math.round(emp.base_hourly_rate_vnd),
+        effective_from: normDate(emp.probation_start) || '2026-01-01', effective_to: '',
+        approved_by: actorId, approved_at: nowIso(), stage: emp.stage, staff_group: emp.staff_group || 'BARISTA',
+        ot_multiplier: SYSTEM_CONFIG.defaults.overtimeMultiplier, night_shift_allowance_vnd: 0,
+        attendance_bonus_vnd: 0, meal_allowance_per_shift_vnd: 0, transport_allowance_vnd: 0,
+        responsibility_allowance_vnd: 0, other_allowance_vnd: 0,
+        probation_percent: SYSTEM_CONFIG.defaults.probationSalaryPercent,
+        standard_work_days: opSettings.standardWorkDaysPerMonth,
+        standard_hours_per_day: opSettings.standardHoursPerDay,
+        status: 'ACTIVE', change_reason: 'Đồng bộ hồ sơ lương ban đầu từ hồ sơ nhân sự', previous_rate_id: '', note: '',
+      }, actorId);
+    }
+  });
 }
 
 /**

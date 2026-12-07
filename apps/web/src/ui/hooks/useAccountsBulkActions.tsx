@@ -202,7 +202,7 @@ export function useAccountsBulkActions({ canActivate, currentUserId }: UseAccoun
       },
     });
     return items;
-  }, [bulkMutation, canActivate, currentUserId, message, modal, promptDecision]);
+  }, [bulkMutation.isPending, bulkMutation.mutateAsync, bulkMutation.variables?.action, canActivate, currentUserId, message, modal, promptDecision]);
 
   return { bulkActions, bulkMutation, revokeTargets, setRevokeTargets, promptSingleAccountDecision, decisionModalElement };
 }

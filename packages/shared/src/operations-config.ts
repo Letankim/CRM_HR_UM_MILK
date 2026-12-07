@@ -157,6 +157,7 @@ const HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function normalizeOperationSettings(raw: Partial<Record<keyof OperationSettings, unknown>>): OperationSettings {
   const num = (v: unknown, fb: number, min: number, max: number) => {
+    if (v === '' || v === null || v === undefined || typeof v === 'boolean') return fb;
     const n = Number(v);
     return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : fb;
   };

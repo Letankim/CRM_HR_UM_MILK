@@ -1,4 +1,8 @@
 import { google, type Auth, type sheets_v4, type drive_v3 } from 'googleapis';
+import { withRetry } from './retry.js';
+
+const GOOGLE_HTTP_TIMEOUT_MS = 25_000;
+const sanitizeHeader = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
 
 /**
  * Xác thực Google bằng OAuth của MỘT Gmail riêng dành cho hệ thống
@@ -44,9 +48,9 @@ export function createGoogleClients(config: GoogleOAuthConfig): GoogleClients {
   const auth = new google.auth.OAuth2(config.clientId, config.clientSecret);
   auth.setCredentials({ refresh_token: config.refreshToken });
 
-  const sheets = google.sheets({ version: 'v4', auth });
-  const drive = google.drive({ version: 'v3', auth });
-  const gmail = google.gmail({ version: 'v1', auth });
+  const sheets = google.sheets({ version: 'v4', auth, timeout: GOOGLE_HTTP_TIMEOUT_MS });
+  const drive = google.drive({ version: 'v3', auth, timeout: GOOGLE_HTTP_TIMEOUT_MS });
+  const gmail = google.gmail({ version: 'v1', auth, timeout: GOOGLE_HTTP_TIMEOUT_MS });
 
   return {
     sheets,
@@ -56,12 +60,16 @@ export function createGoogleClients(config: GoogleOAuthConfig): GoogleClients {
       return { email: res.data.user?.emailAddress ?? null };
     },
     async sendMail({ to, subject, html, fromName = 'Ụm Bò Milk HR', fromAddress }) {
-      const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
-      const encodedFromName = `=?UTF-8?B?${Buffer.from(fromName, 'utf8').toString('base64')}?=`;
-      const fromLine = fromAddress ? `From: ${encodedFromName} <${fromAddress}>` : `From: ${encodedFromName}`;
+      const safeTo = sanitizeHeader(to);
+      const safeSubject = sanitizeHeader(subject);
+      const safeFromName = sanitizeHeader(fromName);
+      const safeFromAddress = fromAddress ? sanitizeHeader(fromAddress) : '';
+      const encodedSubject = `=?UTF-8?B?${Buffer.from(safeSubject, 'utf8').toString('base64')}?=`;
+      const encodedFromName = `=?UTF-8?B?${Buffer.from(safeFromName, 'utf8').toString('base64')}?=`;
+      const fromLine = safeFromAddress ? `From: ${encodedFromName} <${safeFromAddress}>` : `From: ${encodedFromName}`;
       const rawMessage = [
         fromLine,
-        `To: ${to}`,
+        `To: ${safeTo}`,
         `Subject: ${encodedSubject}`,
         'MIME-Version: 1.0',
         'Content-Type: text/html; charset=UTF-8',
@@ -69,7 +77,7 @@ export function createGoogleClients(config: GoogleOAuthConfig): GoogleClients {
         html,
       ].join('\r\n');
       const raw = Buffer.from(rawMessage, 'utf8').toString('base64url');
-      await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
+      await withRetry(() => gmail.users.messages.send({ userId: 'me', requestBody: { raw } }), { retries: 3 });
     },
   };
 }

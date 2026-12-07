@@ -190,8 +190,14 @@ export const MONTHLY_PARTITION_TABS = {
 export const PARTITION_MONTH_REGEX = /^\d{4}_(0[1-9]|1[0-2])$/;
 export const partitionTabName = (base: string, monthKey: string): string => (monthKey ? `${base}_${monthKey}` : base);
 export function monthlyTabName(base: string, date: Date = new Date()): string {
-  const local = new Date(date.toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-  return `${base}_${local.getFullYear()}_${String(local.getMonth() + 1).padStart(2, '0')}`;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year')?.value ?? String(date.getUTCFullYear());
+  const month = parts.find((p) => p.type === 'month')?.value ?? String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${base}_${year}_${month}`;
 }
 export const MAX_CELL_CHARS = 45_000;
 export const DRIVE_FOLDERS = {

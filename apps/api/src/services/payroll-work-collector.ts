@@ -57,7 +57,45 @@ const cleanShiftLabel = (code: string) =>
  * 4. Đơn xin nghỉ phép OFF đã duyệt (LEAVE_REQUESTS)
  * 5. Yêu cầu đổi ca 3 bước đã duyệt (SHIFT_SWAPS)
  */
-export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, from: string, to: string): CollectedWorkSummary {
+export interface PeriodWorkIndex {
+  stores: ReturnType<typeof resolveWorkCollectorStores>;
+  activeShiftsInRange: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['shiftsAll']>;
+  deletedShiftsInRange: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['shiftsAll']>;
+  leavesInRange: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['leaves']>;
+  allSwaps: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['swaps']>;
+  eventsInRange: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['events']>;
+  adjustmentsInRange: ReturnType<ReturnType<typeof resolveWorkCollectorStores>['adjustments']>;
+  activeShiftKeys: Set<string>;
+}
+
+/**
+ * Xây dựng chỉ mục dữ liệu 1 lần cho toàn bộ kỳ lương [from, to] để tránh quét lặp O(N^3)
+ * khi `recalculatePeriodSnapshots` tính lương cho hàng trăm nhân sự.
+ */
+export function buildPeriodWorkIndex(ctx: AppContext, from: string, to: string): PeriodWorkIndex {
+  const stores = resolveWorkCollectorStores(ctx, from, to);
+  const activeShiftsInRange = stores.shiftsAll(false).filter((a) => a.work_date >= from && a.work_date <= to);
+  const deletedShiftsInRange = stores.shiftsAll(true).filter((a) => a.is_deleted && a.work_date >= from && a.work_date <= to);
+  const activeShiftKeys = new Set(activeShiftsInRange.map((a) => `${a.employee_id}|${a.work_date}|${a.shift_code}`));
+  return {
+    stores,
+    activeShiftsInRange,
+    deletedShiftsInRange,
+    leavesInRange: stores.leaves().filter((l) => l.leave_date >= from && l.leave_date <= to && l.status === 'APPROVED'),
+    allSwaps: stores.swaps(),
+    eventsInRange: stores.events().filter((e) => e.work_date >= from && e.work_date <= to),
+    adjustmentsInRange: stores.adjustments().filter((a) => a.work_date >= from && a.work_date <= to),
+    activeShiftKeys,
+  };
+}
+
+export function collectWorkEntries(
+  ctx: AppContext,
+  empOrId: Employee | string,
+  from: string,
+  to: string,
+  prebuiltIndex?: PeriodWorkIndex,
+): CollectedWorkSummary {
   const emp = typeof empOrId === 'string'
     ? (ctx.db.employees.get(empOrId) ?? ctx.db.employees.find((e) => e.employee_code === empOrId))
     : empOrId;
@@ -65,21 +103,21 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
   const empCode = emp?.employee_code ?? '';
   const isEmp = (val?: string) => Boolean(val && (val === empId || (empCode && val === empCode)));
 
-  const stores = resolveWorkCollectorStores(ctx, from, to);
-  const activeShifts = stores.shiftsAll(false);
-  const deletedShifts = stores.shiftsAll(true).filter((a) => a.is_deleted && isEmp(a.employee_id) && a.work_date >= from && a.work_date <= to);
+  const idx = prebuiltIndex ?? buildPeriodWorkIndex(ctx, from, to);
+  const { stores, activeShiftsInRange, allSwaps, activeShiftKeys } = idx;
+  const deletedShifts = idx.deletedShiftsInRange.filter((a) => isEmp(a.employee_id));
+  const deletedShiftKeys = new Set(deletedShifts.map((a) => `${a.work_date}|${a.shift_code}`));
   const isDeletedRef = (assignId?: string, workDate?: string, shiftCode?: string) => {
     if (assignId) return !stores.getShift(assignId);
     if (workDate && shiftCode) {
-      const hasActive = activeShifts.some((a) => isEmp(a.employee_id) && a.work_date === workDate && a.shift_code === shiftCode);
-      if (!hasActive && deletedShifts.some((a) => a.work_date === workDate && a.shift_code === shiftCode)) return true;
+      const hasActive = activeShiftKeys.has(`${empId}|${workDate}|${shiftCode}`) || (Boolean(empCode) && activeShiftKeys.has(`${empCode}|${workDate}|${shiftCode}`));
+      if (!hasActive && deletedShiftKeys.has(`${workDate}|${shiftCode}`)) return true;
     }
     return false;
   };
 
-  const approvedLeaves = stores.leaves().filter((l) => isEmp(l.employee_id) && l.leave_date >= from && l.leave_date <= to && l.status === 'APPROVED');
+  const approvedLeaves = idx.leavesInRange.filter((l) => isEmp(l.employee_id));
   const approvedLeaveDates = new Set(approvedLeaves.map((l) => l.leave_date));
-  const allSwaps = stores.swaps();
   const isGivenOutByMe = (s: typeof allSwaps[number]) => {
     if (s.status !== 'APPROVED') return false;
     if (s.kind === 'SWAP') return (isEmp(s.requester_id) && !isEmp(s.peer_id)) || (isEmp(s.peer_id) && !isEmp(s.requester_id));
@@ -88,18 +126,31 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
     return isEmp(s.requester_id) && !isEmp(s.peer_id);
   };
   const givenOutAssignId = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' && isEmp(s.peer_id) ? s.to_assignment_id : s.from_assignment_id);
+  const givenOutDate = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' && isEmp(s.peer_id) ? (s.to_work_date || s.from_work_date) : s.from_work_date);
+  const givenOutShiftCode = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' && isEmp(s.peer_id) ? (s.to_shift_code || s.from_shift_code) : s.from_shift_code);
   const receivedAssignId = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' ? (isEmp(s.requester_id) ? s.to_assignment_id : s.from_assignment_id) : (s.to_assignment_id || s.from_assignment_id));
-  const swapsGivenOut = allSwaps.filter((s) => isGivenOutByMe(s) && (s.kind === 'SWAP' && isEmp(s.peer_id) ? s.to_work_date : s.from_work_date) >= from && (s.kind === 'SWAP' && isEmp(s.peer_id) ? s.to_work_date : s.from_work_date) <= to && !isDeletedRef(givenOutAssignId(s), s.from_work_date, s.from_shift_code));
-  const swapsReceived = allSwaps.filter((s) => (s.kind === 'SWAP' ? (isEmp(s.requester_id) || isEmp(s.peer_id)) && s.requester_id !== s.peer_id : s.kind === 'HR_SUPPORT' ? (isEmp(s.requester_id) || isEmp(s.peer_id)) : (isEmp(s.peer_id) && !isEmp(s.requester_id))) && s.from_work_date >= from && s.from_work_date <= to && s.status === 'APPROVED' && !isDeletedRef(receivedAssignId(s), s.from_work_date, s.from_shift_code));
+  const receivedDate = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' && isEmp(s.requester_id) ? (s.to_work_date || s.from_work_date) : s.from_work_date);
+  const receivedShiftCode = (s: typeof allSwaps[number]) => (s.kind === 'SWAP' && isEmp(s.requester_id) ? (s.to_shift_code || s.from_shift_code) : s.from_shift_code);
+  const swapsGivenOut = allSwaps.filter((s) => {
+    if (!isGivenOutByMe(s)) return false;
+    const d = givenOutDate(s);
+    return d >= from && d <= to && !isDeletedRef(givenOutAssignId(s), d, givenOutShiftCode(s));
+  });
+  const swapsReceived = allSwaps.filter((s) => {
+    const eligible = s.kind === 'SWAP' ? (isEmp(s.requester_id) || isEmp(s.peer_id)) && s.requester_id !== s.peer_id : s.kind === 'HR_SUPPORT' ? (isEmp(s.requester_id) || isEmp(s.peer_id)) : (isEmp(s.peer_id) && !isEmp(s.requester_id));
+    if (!eligible || s.status !== 'APPROVED') return false;
+    const d = receivedDate(s);
+    return d >= from && d <= to && !isDeletedRef(receivedAssignId(s), d, receivedShiftCode(s));
+  });
   const receivedSwapAssignIds = new Set(swapsReceived.map(receivedAssignId).filter(Boolean));
 
-  const empEvents = stores.events().filter((e) => isEmp(e.employee_id) && e.work_date >= from && e.work_date <= to && !isDeletedRef(e.assignment_id, e.work_date, e.shift_code));
-  const empAdjsAll = stores.adjustments().filter((a) => isEmp(a.employee_id) && a.work_date >= from && a.work_date <= to && !isDeletedRef(a.assignment_id, a.work_date, a.shift_code));
+  const empEvents = idx.eventsInRange.filter((e) => isEmp(e.employee_id) && !isDeletedRef(e.assignment_id, e.work_date, e.shift_code));
+  const empAdjsAll = idx.adjustmentsInRange.filter((a) => isEmp(a.employee_id) && !isDeletedRef(a.assignment_id, a.work_date, a.shift_code));
   const approvedAdjs = empAdjsAll.filter((a) => a.status === 'APPROVED' && a.punch_type !== 'CHECK_IN');
   const pendingAdjs = empAdjsAll.filter((a) => a.status === 'PENDING' || a.status === 'STORE_CONFIRMED');
 
-  const inRange = activeShifts.filter(
-    (a) => (isEmp(a.employee_id) || receivedSwapAssignIds.has(a.id)) && a.work_date >= from && a.work_date <= to,
+  const inRange = activeShiftsInRange.filter(
+    (a) => isEmp(a.employee_id) || receivedSwapAssignIds.has(a.id),
   );
 
   const entries: WorkEntry[] = [];
@@ -195,11 +246,13 @@ export function collectWorkEntries(ctx: AppContext, empOrId: Employee | string, 
   }
 
   for (const sw of swapsReceived.filter((s) => !usedSwapInIds.has(s.id))) {
+    const swDate = receivedDate(sw);
+    const swShiftCode = receivedShiftCode(sw);
     const swAllowance = sw.allowance_eligible ? Math.max(0, Math.round(Number(sw.allowance_amount_vnd ?? 0))) : 0;
-    const swDetails = resolveShiftTimeDetails(ctx, sw.from_shift_code, sw.to_assignment_id || sw.from_assignment_id, sw.target_branch_id || sw.branch_id || emp?.branch_id || '', empId, sw.from_work_date);
+    const swDetails = resolveShiftTimeDetails(ctx, swShiftCode, receivedAssignId(sw), sw.target_branch_id || sw.branch_id || emp?.branch_id || '', empId, swDate);
     const swHours = Number(swDetails.scheduledHours || 5), swRange = swDetails.shiftTimeRange || '07:00 – 12:00';
-    entries.push({ assignmentId: receivedAssignId(sw) || sw.id, date: sw.from_work_date, hours: swHours, otHours: 0, isSwap: true, swapAllowanceVnd: swAllowance });
-    shiftLogs.push({ date: sw.from_work_date, shiftCode: sw.from_shift_code, shiftLabel: cleanShiftLabel(sw.from_shift_code), shiftTime: swRange, status: 'SCHEDULE_PUBLISHED', statusLabel: `Nhận đổi ca (${sw.swap_code})`, hours: swHours, otHours: 0, isSwapIn: true, swapAllowanceVnd: swAllowance, lateMinutes: 0, checkInHm: '', checkOutHm: '', note: sw.reason });
+    entries.push({ assignmentId: receivedAssignId(sw) || sw.id, date: swDate, hours: swHours, otHours: 0, isSwap: true, swapAllowanceVnd: swAllowance });
+    shiftLogs.push({ date: swDate, shiftCode: swShiftCode, shiftLabel: cleanShiftLabel(swShiftCode), shiftTime: swRange, status: 'SCHEDULE_PUBLISHED', statusLabel: `Nhận đổi ca (${sw.swap_code})`, hours: swHours, otHours: 0, isSwapIn: true, swapAllowanceVnd: swAllowance, lateMinutes: 0, checkInHm: '', checkOutHm: '', note: sw.reason });
   }
 
   for (const l of approvedLeaves.filter((x) => !usedLeaveDates.has(x.leave_date))) {

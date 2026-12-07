@@ -15,10 +15,10 @@ const BLOCK_DANGEROUS_TAGS_RE =
 const ORPHAN_DANGEROUS_TAGS_RE =
   /<\s*\/?\s*(script|iframe|object|embed|svg|math|style|noscript|template|form|input|button|textarea|select|option|meta|link|base)\b[^>]*>/gi;
 const COMMENT_RE = /<!--[\s\S]*?-->/g;
-const EVENT_HANDLER_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const EVENT_HANDLER_RE = /[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
 const URL_ATTR_RE =
-  /(\s+(?:href|src|xlink:href|action|formaction)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  /([\s/]+(?:href|src|srcset|poster|background|data|xlink:href|action|formaction)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const STYLE_ATTR_RE = /\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 function isSafeHtmlUrl(rawUrl: string): boolean {
@@ -44,12 +44,12 @@ export function sanitizeRichHtml(raw: unknown): string {
   if (!html.trim()) return '';
   html = html.replace(COMMENT_RE, '');
   let prev = '';
-  for (let i = 0; i < 4 && html !== prev; i++) {
+  for (let i = 0; i < 12 && html !== prev; i++) {
     prev = html;
     html = html.replace(BLOCK_DANGEROUS_TAGS_RE, '');
     html = html.replace(ORPHAN_DANGEROUS_TAGS_RE, '');
+    html = html.replace(EVENT_HANDLER_RE, '');
   }
-  html = html.replace(EVENT_HANDLER_RE, '');
   html = html.replace(URL_ATTR_RE, (_m, prefix: string, q1?: string, q2?: string, q3?: string) => {
     const val = q1 ?? q2 ?? q3 ?? '';
     return isSafeHtmlUrl(val) ? `${prefix}"${escapeHtmlText(val)}"` : `${prefix}"#"`;

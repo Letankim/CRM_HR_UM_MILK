@@ -100,7 +100,7 @@ export function useScheduleBulkActions({ canEdit }: { canEdit: boolean }) {
       onClick: (rows) => exportScheduleExcel(rows),
     });
     return items;
-  }, [bulkMutation, canEdit, modal, promptPublishShifts]);
+  }, [bulkMutation.isPending, bulkMutation.mutateAsync, bulkMutation.variables?.action, canEdit, modal, promptPublishShifts]);
 
   return { bulkActions, promptPublishShifts, publishing: bulkMutation.isPending, decisionModalElement };
 }

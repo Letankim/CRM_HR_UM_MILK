@@ -2,10 +2,13 @@
  * Helper tính toán ngày tháng và trạng thái cửa sổ đăng ký nghỉ OFF theo tuần.
  */
 
-const HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const pad = (n: number) => String(n).padStart(2, '0');
 const toYmd = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-const fromYmd = (s: string) => new Date(`${s}T00:00:00Z`);
+const fromYmd = (s: string) => {
+  const d = new Date(`${s}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) throw new Error(`Invalid YYYY-MM-DD date: ${s}`);
+  return d;
+};
 const isoWeekday = (d: Date) => (d.getUTCDay() === 0 ? 7 : d.getUTCDay());
 
 export function addDaysYmd(ymd: string, days: number): string {
@@ -48,10 +51,23 @@ export function validateDispatchDateRange(workDate: string, todayYmd: string): {
 
 /**
  * Kiểm tra xem khoảng thời gian ca làm việc trong ngày đã kết thúc / đã qua chưa.
- * - Nếu ngày nhỏ hơn hôm nay: đã qua.
- * - Nếu ngày là hôm nay và nowHm >= endAt: khoảng thời gian ca đã qua.
+ * - Hỗ trợ ca qua đêm (khi truyền startAt và endAt < startAt): ca chỉ kết thúc vào ngày workDate + 1 tại giờ endAt.
+ * - Nếu không truyền startAt (tương thích ngược): ngày < todayYmd là đã qua; ngày === todayYmd và nowHm >= endAt là đã qua.
  */
-export function isShiftTimePassed(workDate: string, endAt: string, todayYmd: string, nowHm: string): boolean {
+export function isShiftTimePassed(
+  workDate: string,
+  endAt: string,
+  todayYmd: string,
+  nowHm: string,
+  startAt?: string,
+): boolean {
+  const isOvernight = Boolean(startAt && endAt && endAt < startAt);
+  if (isOvernight) {
+    const endDate = addDaysYmd(workDate, 1);
+    if (endDate < todayYmd) return true;
+    if (endDate === todayYmd && endAt && nowHm >= endAt) return true;
+    return false;
+  }
   if (workDate < todayYmd) return true;
   if (workDate === todayYmd && endAt && nowHm >= endAt) return true;
   return false;

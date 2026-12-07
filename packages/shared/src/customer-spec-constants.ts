@@ -145,7 +145,7 @@ export function verifyContractMagicBytes(
   }
   // DOCX (PK ZIP): 50 4B 03 04 + bắt buộc chứa cấu trúc OOXML Word
   if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) {
-    if (!containsAscii(bytes, 'word/') && !containsAscii(bytes, '[Content_Types].xml')) {
+    if (!containsAscii(bytes, 'word/') || !containsAscii(bytes, '[Content_Types].xml')) {
       return {
         valid: false,
         detectedMime: 'application/zip',

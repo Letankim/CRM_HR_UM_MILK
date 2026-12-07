@@ -62,7 +62,7 @@ export function extractHolderFromText(text: string): string {
   if (urlMatch) {
     const u = parseUrl(urlMatch[0]);
     const p = u?.searchParams.get('accountName') || u?.searchParams.get('name') || u?.searchParams.get('accountHolder') || u?.searchParams.get('holder');
-    if (p) return cleanAccountHolder(decodeURIComponent(p));
+    if (p) return cleanAccountHolder(p);
   }
   const prefixRegex = /(?:Ch[ủu]\s*(?:t[àa]i\s*kho[ảa]n|TK)|T[êe]n\s*(?:ch[ủu]\s*)?(?:t[àa]i\s*kho[ảa]n|TK|th[ẻe])|Ng[ưu][ờo]i\s*th[ụu]\s*h[ưu][ởo]ng|Account\s*(?:Name|Holder)|Beneficiary|CTK)\s*[:：\-]?\s*([A-Za-zÀ-ỹĐđ\s]+?)(?=$|[\r\n,;.]|\s+(?:STK|S[ốo]|Ng[âa]n|Bank|\d{4,}))/i;
   const pMatch = clean.match(prefixRegex);
@@ -148,7 +148,7 @@ export function parseVietQrUrlPayload(urlStr: string): ParsedVietQrResult | null
   const rawHolder = u.searchParams.get('accountName') || u.searchParams.get('name') || u.searchParams.get('accountHolder') || u.searchParams.get('holder') || '';
   return {
     bankBin: bank.bin, bankCode: bank.code, bankName: bank.shortName,
-    accountNumber: accStr, accountHolder: cleanAccountHolder(decodeURIComponent(rawHolder)),
+    accountNumber: accStr, accountHolder: cleanAccountHolder(rawHolder),
   };
 }
 

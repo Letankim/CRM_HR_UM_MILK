@@ -10,6 +10,7 @@ export type MonthlyTableName = 'SHIFT_ASSIGNMENTS' | 'LEAVE_REQUESTS' | 'SHIFT_S
 
 const partitionStoreCache = new WeakMap<Database, Map<string, TableStore<BaseRecord>>>();
 const partitionStoreInFlight = new WeakMap<Database, Map<string, Promise<TableStore<BaseRecord>>>>();
+const flusherRegisteredDbs = new WeakSet<Database>();
 
 export async function invalidatePartitionStoreCache(db: Database): Promise<void> {
   const cache = partitionStoreCache.get(db);
@@ -94,8 +95,14 @@ export async function getPartitionStore<T extends BaseRecord>(db: Database, tabl
   if (!cache) {
     cache = new Map();
     partitionStoreCache.set(db, cache);
-    const ref = cache;
-    db.registerFlusher?.(async () => { await Promise.all(Array.from(ref.values()).map((s) => s.flushPending())); });
+    if (!flusherRegisteredDbs.has(db)) {
+      flusherRegisteredDbs.add(db);
+      db.registerFlusher?.(async () => {
+        const cur = partitionStoreCache.get(db);
+        if (!cur) return;
+        await Promise.all(Array.from(cur.values()).map((s) => s.flushPending()));
+      });
+    }
   }
   const existing = cache.get(cacheKey);
   if (existing) return existing as unknown as TableStore<T>;

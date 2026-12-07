@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PAY_PERIOD_STATUSES } from './roles.js';
 import { EMPLOYEE_STAGES, STAFF_GROUPS } from './enums.js';
-import { zSystemColumns } from './schemas.js';
+import { zBool, zNumOrDefault, zSystemColumns, emptyToUndefined } from './schemas.js';
 import { SYSTEM_CONFIG } from './system-config.js';
 
 export * from './domain-workflow-schemas.js';
@@ -46,9 +46,9 @@ export const zEmployee = zSystemColumns.extend({
   position_title: z.string().default(''),
   employment_type: enumOrDefault(['FULL_TIME', 'PART_TIME', 'PROBATION'] as const, 'PROBATION'),
   default_shift_code: z.string().default('CA_SANG'),
-  probation_cycle_days: z.coerce.number().int().default(12),
-  probation_work_days: z.coerce.number().int().default(7),
-  probation_off_days: z.coerce.number().int().default(5),
+  probation_cycle_days: zNumOrDefault(12, z.number().int()),
+  probation_work_days: zNumOrDefault(7, z.number().int()),
+  probation_off_days: zNumOrDefault(5, z.number().int()),
   resigned_at: z.string().default(''),
   resign_reason: z.string().default(''),
   bank_name: z.string().default(''),
@@ -61,7 +61,7 @@ export const zEmployee = zSystemColumns.extend({
   avatar_file_id: z.string().default(''),
   attendance_credit_points: z.coerce.number().int().default(0),
   emergency_leave_grant_count: z.coerce.number().int().default(0),
-  probation_meet_done: z.preprocess((v) => v === true || String(v).toUpperCase() === 'TRUE' || v === '1', z.boolean()).default(false),
+  probation_meet_done: zBool.default(false),
   probation_meet_note: z.string().default(''),
   vip_off_window_until: z.string().default(''),
   contracts_json: z.string().default('[]'),
@@ -131,7 +131,7 @@ export const zPayPeriod = zSystemColumns.extend({
   name: z.string(),
   from_date: z.string(),
   to_date: z.string(),
-  status: z.enum(PAY_PERIOD_STATUSES).default('DRAFT'),
+  status: emptyToUndefined(z.enum(PAY_PERIOD_STATUSES).default('DRAFT')),
   snapshot_hash: z.string().default(''),
   approved_by: z.string().default(''),
   published_at: z.string().default(''),

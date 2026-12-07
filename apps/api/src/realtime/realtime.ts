@@ -148,9 +148,11 @@ export class Realtime {
     }
   }
 
-  /** Phát sự kiện toàn hệ thống tới mọi kết nối đang mở (Backoffice & Cổng NV). */
+  /** Phát sự kiện toàn hệ thống tới mọi kết nối hợp lệ đang mở (Backoffice & Cổng NV). */
   broadcast(event: string, payload: unknown): void {
-    this.io.emit(event, payload);
+    for (const [, s] of this.io.sockets.sockets) {
+      if (this.isActiveSocket(s)) s.emit(event, payload);
+    }
   }
 
   connectionCount(): number {

@@ -4,13 +4,30 @@ import { withRetry } from './retry.js';
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
+interface FolderCacheEntry {
+  id: string;
+  expiresAt: number;
+}
+
 interface DriveFolderCacheState {
-  resolved: Map<string, string>;
+  resolved: Map<string, FolderCacheEntry>;
   inflight: Map<string, Promise<string>>;
+  findInflight: Map<string, Promise<string | null>>;
 }
 
 const folderCacheByClient = new WeakMap<drive_v3.Drive, DriveFolderCacheState>();
 const MAX_FOLDER_CACHE = 1000;
+const FOLDER_CACHE_TTL_MS = 15 * 60_000;
+
+function getFolderCacheEntry(cache: DriveFolderCacheState, key: string): string | undefined {
+  const hit = cache.resolved.get(key);
+  if (!hit) return undefined;
+  if (hit.expiresAt <= Date.now()) {
+    cache.resolved.delete(key);
+    return undefined;
+  }
+  return hit.id;
+}
 
 function setFolderCache(cache: DriveFolderCacheState, key: string, value: string): void {
   cache.resolved.delete(key);
@@ -18,13 +35,13 @@ function setFolderCache(cache: DriveFolderCacheState, key: string, value: string
     const oldest = cache.resolved.keys().next().value;
     if (oldest) cache.resolved.delete(oldest);
   }
-  cache.resolved.set(key, value);
+  cache.resolved.set(key, { id: value, expiresAt: Date.now() + FOLDER_CACHE_TTL_MS });
 }
 
 function getFolderCache(drive: drive_v3.Drive): DriveFolderCacheState {
   let state = folderCacheByClient.get(drive);
   if (!state) {
-    state = { resolved: new Map(), inflight: new Map() };
+    state = { resolved: new Map(), inflight: new Map(), findInflight: new Map() };
     folderCacheByClient.set(drive, state);
   }
   return state;
@@ -36,6 +53,7 @@ export function clearDriveFolderCache(drive: drive_v3.Drive): void {
   if (state) {
     state.resolved.clear();
     state.inflight.clear();
+    state.findInflight.clear();
   }
 }
 
@@ -47,7 +65,7 @@ function escapeQuery(value: string): string {
 export async function ensureFolder(drive: drive_v3.Drive, name: string, parentId?: string): Promise<string> {
   const cache = getFolderCache(drive);
   const cacheKey = `${parentId ?? 'ROOT'}::${name}`;
-  const hit = cache.resolved.get(cacheKey);
+  const hit = getFolderCacheEntry(cache, cacheKey);
   if (hit) return hit;
   const pending = cache.inflight.get(cacheKey);
   if (pending) return pending;
@@ -55,22 +73,21 @@ export async function ensureFolder(drive: drive_v3.Drive, name: string, parentId
   const task = (async () => {
     const parentClause = parentId ? ` and '${escapeQuery(parentId)}' in parents` : '';
     const q = `mimeType='${FOLDER_MIME}' and name='${escapeQuery(name)}' and trashed=false${parentClause}`;
-    const found = await withRetry(() => drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 }));
-    const existing = found.data.files?.[0]?.id;
-    if (existing) {
-      setFolderCache(cache, cacheKey, existing);
-      return existing;
-    }
-
-    const created = await withRetry(() =>
-      drive.files.create({
+    // Gộp list -> create trong cùng 1 vòng retry để nếu create thành công nhưng mất kết nối response,
+    // lần retry tiếp theo sẽ tìm thấy thư mục vừa tạo thay vì tạo trùng tên trên Google Drive.
+    const folderId = await withRetry(async () => {
+      const found = await drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 });
+      const existing = found.data.files?.[0]?.id;
+      if (existing) return existing;
+      const created = await drive.files.create({
         requestBody: { name, mimeType: FOLDER_MIME, parents: parentId ? [parentId] : undefined },
         fields: 'id',
-      }),
-    );
-    if (!created.data.id) throw new Error(`Không tạo được thư mục ${name}`);
-    setFolderCache(cache, cacheKey, created.data.id);
-    return created.data.id;
+      });
+      if (!created.data.id) throw new Error(`Không tạo được thư mục ${name}`);
+      return created.data.id;
+    });
+    setFolderCache(cache, cacheKey, folderId);
+    return folderId;
   })().finally(() => {
     cache.inflight.delete(cacheKey);
   });
@@ -194,13 +211,24 @@ export async function findExistingFolderPath(drive: drive_v3.Drive, rootId: stri
   let current = rootId;
   for (const seg of segments) {
     const cacheKey = `${current}::${seg}`;
-    const hit = cache.resolved.get(cacheKey);
+    const hit = getFolderCacheEntry(cache, cacheKey);
     if (hit) { current = hit; continue; }
-    const q = `mimeType='${FOLDER_MIME}' and name='${escapeQuery(seg)}' and '${escapeQuery(current)}' in parents and trashed=false`;
-    const found = await withRetry(() => drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 }));
-    const existing = found.data.files?.[0]?.id;
+    let pending = cache.findInflight.get(cacheKey);
+    if (!pending) {
+      const parentForQuery = current;
+      pending = (async () => {
+        const q = `mimeType='${FOLDER_MIME}' and name='${escapeQuery(seg)}' and '${escapeQuery(parentForQuery)}' in parents and trashed=false`;
+        const found = await withRetry(() => drive.files.list({ q, fields: 'files(id,name)', pageSize: 1 }));
+        const existing = found.data.files?.[0]?.id ?? null;
+        if (existing) setFolderCache(cache, cacheKey, existing);
+        return existing;
+      })().finally(() => {
+        cache.findInflight.delete(cacheKey);
+      });
+      cache.findInflight.set(cacheKey, pending);
+    }
+    const existing = await pending;
     if (!existing) return null;
-    setFolderCache(cache, cacheKey, existing);
     current = existing;
   }
   return current;
@@ -209,6 +237,12 @@ export async function findExistingFolderPath(drive: drive_v3.Drive, rootId: stri
 /** Đưa vào thùng rác (khôi phục được trong 30 ngày) thay vì xóa vĩnh viễn. */
 export async function trashFile(drive: drive_v3.Drive, fileId: string): Promise<void> {
   await withRetry(() => drive.files.update({ fileId, requestBody: { trashed: true } }));
+  const cache = folderCacheByClient.get(drive);
+  if (cache) {
+    for (const [k, entry] of cache.resolved.entries()) {
+      if (entry.id === fileId || k.startsWith(`${fileId}::`)) cache.resolved.delete(k);
+    }
+  }
 }
 
 export async function getStorageQuota(drive: drive_v3.Drive): Promise<{ usage: number; limit: number | null }> {

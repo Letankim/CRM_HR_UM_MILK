@@ -31,6 +31,7 @@ export function CreatePeriodModal({ open, onClose }: { open: boolean; onClose: (
 
   useEffect(() => {
     if (open) {
+      form.resetFields();
       form.setFieldsValue({
         name: `Kỳ lương Tháng ${dayjs().format('MM/YYYY')}`,
         from_date: dayjs().startOf('month').format('YYYY-MM-DD'),

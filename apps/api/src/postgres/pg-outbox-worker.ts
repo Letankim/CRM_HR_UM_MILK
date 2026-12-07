@@ -108,7 +108,15 @@ export class PostgresOutboxWorker {
         await c.query(`UPDATE public.${pgTable} SET _row_index = $4 WHERE _spreadsheet_id = $1 AND _tab_name = $2 AND "id" = $3`, [sid, tab, recordIds[idx]!, -1_000_000 - idx]);
       }
       for (let idx = 0; idx < recordIds.length; idx++) {
-        await c.query(`UPDATE public.${pgTable} SET _row_index = $4 WHERE _spreadsheet_id = $1 AND _tab_name = $2 AND "id" = $3`, [sid, tab, recordIds[idx]!, actualFirstRow + idx]);
+        const newRow = actualFirstRow + idx;
+        await c.query(`UPDATE public.${pgTable} SET _row_index = $4 WHERE _spreadsheet_id = $1 AND _tab_name = $2 AND "id" = $3`, [sid, tab, recordIds[idx]!, newRow]);
+        await c.query(
+          `UPDATE umbm_sheet_outbox
+           SET row_index = $4,
+               payload_json = CASE WHEN op_type = 'UPDATE_ROW' THEN jsonb_set(payload_json, '{row}', to_jsonb($4::int)) ELSE payload_json END
+           WHERE status = 'PENDING' AND spreadsheet_id = $1 AND tab_name = $2 AND record_id = $3 AND op_type = 'UPDATE_ROW'`,
+          [sid, tab, recordIds[idx]!, newRow],
+        );
       }
       await c.query(`UPDATE umbm_sheet_tabs SET row_count = GREATEST(row_count, $3), updated_at = NOW() WHERE spreadsheet_id = $1 AND tab_name = $2`, [sid, tab, actualFirstRow + recordIds.length - 1]);
       await c.query('COMMIT');
@@ -154,7 +162,21 @@ export class PostgresOutboxWorker {
           if (combinedRows.length > 0) {
             const actualFirst = await this.remote.appendRows(sid, tab, combinedRows);
             const recordIds = combinedRows.map((r) => String(r[0] ?? '')).filter(Boolean);
-            if (expectedFirst && actualFirst !== expectedFirst && recordIds.length === combinedRows.length) await this.realignAppendedRowIndices(desc.pgTableName, sid, tab, recordIds, actualFirst);
+            if (expectedFirst && actualFirst !== expectedFirst && recordIds.length === combinedRows.length) {
+              await this.realignAppendedRowIndices(desc.pgTableName, sid, tab, recordIds, actualFirst);
+              const idToNewRow = new Map<string, number>();
+              for (let idx = 0; idx < recordIds.length; idx++) idToNewRow.set(recordIds[idx]!, actualFirst + idx);
+              for (let k = i; k < items.length; k++) {
+                const next = items[k]!;
+                if (next.spreadsheet_id === sid && next.tab_name === tab && next.op_type === 'UPDATE_ROW' && next.record_id) {
+                  const mapped = idToNewRow.get(next.record_id);
+                  if (mapped !== undefined) {
+                    next.row_index = mapped;
+                    if (next.payload_json) next.payload_json.row = mapped;
+                  }
+                }
+              }
+            }
             if (recordIds.length > 0) await this.pool.query(`UPDATE public.${desc.pgTableName} SET _synced_to_remote = TRUE, _updated_at = NOW() WHERE _spreadsheet_id = $1 AND _tab_name = $2 AND "id" = ANY($3::text[])`, [sid, tab, recordIds]);
           }
           await markSynced(batchSeqIds); continue;

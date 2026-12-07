@@ -180,6 +180,9 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post('/api/admin/leave-requests/:id/decide', { preHandler: requirePermission('leave.approve') }, async (request) => {
     const { id } = request.params as { id: string }, body = zDecideLeaveBody.parse(request.body), found = await findPartitionAwareRecord<LeaveRequest>(ctx.db, 'LEAVE_REQUESTS', id), before = found?.record;
     if (!found || !before) throw Errors.notFound('Đơn xin nghỉ OFF', id);
+    if (before.status === 'CANCELLED' || before.status === 'REJECTED') {
+      throw Errors.badRequest('Đơn xin nghỉ OFF này đã bị từ chối hoặc đã hủy trước đó');
+    }
     assertBranchAccess(request, resolveEmployeeBranchId(ctx, before.employee_id, before.branch_id));
     assertDateNotLockedByPayroll(ctx.db, before.leave_date, 'phê duyệt đơn nghỉ OFF');
     if (body.decision === 'REJECTED' && !body.decision_reason.trim()) throw Errors.fieldValidation('decision_reason', 'REQUIRED_FIELD', 'Vui lòng nhập lý do từ chối đơn xin nghỉ OFF', '');
@@ -194,7 +197,14 @@ export async function leaveSwapRoutes(app: FastifyInstance, ctx: AppContext) {
     const updated = await ctx.reconciliation.executeSaga({
       sagaKey: `leave-decide-${id}-v${body.version}`, operation: 'DECIDE_LEAVE_REQUEST', actorId, initialContext: { leave: before },
       steps: [
-        { name: 'UPDATE_LEAVE_STATUS', run: async (s) => { s.leave = await found.store.update(id, body.version, { status: body.decision, decided_by: actorId, decision_reason: body.decision_reason, decided_at: nowIso() }, actorId); } },
+        {
+          name: 'UPDATE_LEAVE_STATUS',
+          run: async (s) => { s.leave = await found.store.update(id, body.version, { status: body.decision, decided_by: actorId, decision_reason: body.decision_reason, decided_at: nowIso() }, actorId); },
+          compensate: async (s) => {
+            const cur = found.store.get(id);
+            if (cur) s.leave = await found.store.update(id, cur.version, { status: before.status, decided_by: before.decided_by, decision_reason: before.decision_reason, decided_at: before.decided_at }, actorId);
+          },
+        },
         { name: 'REMOVE_CONFLICTING_SHIFTS_ON_APPROVE', run: async () => {
           if (body.decision !== 'APPROVED') return;
           for (const a of shStore.filter((x) => isTargetEmp(x.employee_id) && x.work_date === before.leave_date)) {

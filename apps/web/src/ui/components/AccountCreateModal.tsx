@@ -67,6 +67,7 @@ export function AccountCreateModal({ open, editing, onClose }: AccountCreateModa
     if (!open) return;
     setActiveTab('login');
     if (editing) {
+      form.resetFields();
       const initialScope = editing.branchScope === 'ALL'
         ? editing.primaryBranchId && ['THU_VIEC', 'CHINH_THUC', 'STORE'].includes(editing.role) ? editing.primaryBranchId : 'ALL'
         : editing.branchScope[0] ?? editing.primaryBranchId ?? 'ALL';

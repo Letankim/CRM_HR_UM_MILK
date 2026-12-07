@@ -31,7 +31,7 @@ export class BackupService {
   private bootHealTimer: NodeJS.Timeout | null = null;
   private lastTriggeredSlot = '';
   private running = false;
-  private activePromise: Promise<unknown> | null = null;
+  private activePromise: ReturnType<Database['backupLog']['update']> | null = null;
   private readonly activeLogIds = new Set<string>();
   private healingPromise: Promise<void> | null = null;
 
@@ -91,6 +91,7 @@ export class BackupService {
   }
 
   async runBackup(kind: BackupKind, actorId = 'embedded-worker') {
+    if (this.activePromise) return this.activePromise;
     const task = (async () => {
       const startedAt = nowIso(), plan = planFor(kind, dayjs(startedAt).tz(APP_TZ)), rows = this.collectRowCounts();
       const logRow = await this.db.backupLog.insert({ kind, started_at: startedAt, finished_at: '', status: 'RUNNING', drive_folder_id: '', files_count: 0, rows_json: JSON.stringify(rows), error: '' }, actorId);

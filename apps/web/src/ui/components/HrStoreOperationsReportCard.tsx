@@ -76,7 +76,12 @@ export function HrStoreOperationsReportCard({ branchFilter, periodFilter }: Prop
     const emps = employeesQ.data?.data ?? [];
     const cands = candidatesQ.data?.data ?? [];
     const shifts = (shiftsQ.data?.data ?? []).filter((s) => inPeriod(String(s.workDate || '')));
-    const evs = eventsQ.data?.data ?? [];
+    const evs = (eventsQ.data?.data ?? []).filter((e) => {
+      const evDate = String(e.work_date || e.server_time || '').slice(0, 10);
+      if (evDate && !inPeriod(evDate)) return false;
+      if (shiftFilter !== 'ALL' && e.shift_code && e.shift_code !== shiftFilter) return false;
+      return true;
+    });
 
     return branches.map((b) => {
       const bEmps = emps.filter((e) => {
@@ -89,11 +94,12 @@ export function HrStoreOperationsReportCard({ branchFilter, periodFilter }: Prop
         if (shiftFilter !== 'ALL') return s.shiftCode === shiftFilter || s.shift_code === shiftFilter;
         return true;
       });
-      const bCands = cands.filter((c) => (!c.applied_branch_id && !c.branch_pref) || c.applied_branch_id === b.id || c.branch_pref === b.id);
+      const bCands = cands.filter((c) => c.applied_branch_id === b.id || c.branch_pref === b.id);
       const probationCount = bEmps.filter((e) => e.stage === 'PROBATION' || e.stage === 'THU_VIEC').length;
       const officialCount = bEmps.filter((e) => e.stage === 'OFFICIAL' || e.stage === 'CHINH_THUC').length;
-      const workDaysCount = new Set(bShifts.map((s) => String(s.workDate || s.work_date || '')).filter(Boolean)).size;
-      const totalHours = bShifts.reduce((sum, s) => sum + (Number(s.scheduledHours) || 5), 0);
+      const activeShifts = bShifts.filter((s) => s.status !== 'ABSENT' && s.status !== 'ON_LEAVE' && s.status !== 'DRAFT');
+      const workDaysCount = new Set(activeShifts.map((s) => String(s.workDate || s.work_date || '')).filter(Boolean)).size;
+      const totalHours = activeShifts.reduce((sum, s) => sum + (Number(s.scheduledHours) || 5), 0);
       const lateCount = evs.filter((e) => e.branch_id === b.id && (e.punctualityStatus === 'LATE' || Number(e.late_minutes) > 0)).length;
       const absentCount = bShifts.filter((s) => s.status === 'ABSENT').length;
       const understaffedCount = bShifts.filter((s) => s.status === 'ABSENT' || s.status === 'ON_LEAVE').length;

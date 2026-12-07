@@ -148,6 +148,7 @@ export function evaluateInterviewRubric13(block: InterviewRubricBlock, scores: R
   let totalScore13 = 0, hasQuestionReject = false;
   for (const c of criteria) {
     const raw = Number(scores[c.key] ?? 0);
+    if (!Number.isFinite(raw)) continue;
     if (raw < 0) hasQuestionReject = true;
     else totalScore13 += Math.max(0, Math.min(Math.max(c.maxPoints, 2), raw));
   }

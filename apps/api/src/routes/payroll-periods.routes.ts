@@ -151,7 +151,14 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     const before = ctx.db.payPeriods.get(id);
     if (!before) throw Errors.notFound('Không tìm thấy kỳ lương');
     if (before.status !== 'DRAFT' && before.status !== 'RECONCILE') throw Errors.conflict('Chỉ được xóa kỳ lương ở trạng thái Nháp hoặc Đối soát');
-    await ctx.db.payPeriods.softDelete(id, body.version ?? before.version, request.auth!.user.id);
+    const actorId = request.auth!.user.id;
+    await ctx.db.payPeriods.softDelete(id, body.version ?? before.version, actorId);
+    for (const snap of ctx.db.payrollSnapshots.filter((s) => s.period_id === id)) {
+      await ctx.db.payrollSnapshots.softDelete(snap.id, snap.version, actorId);
+    }
+    for (const item of ctx.db.payrollItems.filter((it) => it.period_id === id)) {
+      await ctx.db.payrollItems.softDelete(item.id, item.version, actorId);
+    }
     await ctx.audit.record(auditContext(request), { action: 'payroll_period.delete', entity: 'PAY_PERIODS', entityId: id, before: { period_code: before.period_code } });
     return sendSuccess(request, `Đã xóa kỳ lương ${before.name}`, { id });
   });
@@ -164,6 +171,7 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
     if (!ALLOWED[before.status].includes(body.target_status)) {
       throw Errors.fieldValidation('target_status', 'INVALID_VALUE', `Không thể chuyển kỳ lương từ "${PAY_PERIOD_STATUS_LABELS[before.status]}" sang "${PAY_PERIOD_STATUS_LABELS[body.target_status]}"`, body.target_status);
     }
+    if (before.version !== body.version) throw Errors.conflict(undefined, before.version);
     const actorId = request.auth!.user.id, perms = request.auth!.permissions;
     if (body.target_status === 'PUBLISHED' && !perms.has('payroll.publish')) throw Errors.forbidden('Chỉ Kế toán hoặc người có quyền phát hành mới được phát hành phiếu lương');
     if (body.target_status === 'PAID' && !perms.has('payroll.pay')) throw Errors.forbidden('Chỉ Kế toán hoặc người có quyền chi trả mới được xác nhận đã chi trả kỳ lương');
@@ -192,6 +200,25 @@ export async function payrollPeriodRoutes(app: FastifyInstance, ctx: AppContext)
               ...(body.target_status === 'PUBLISHED' ? { published_by: actorId, published_at: now } : {}),
               ...(body.target_status === 'PAID' ? { paid_by: actorId, paid_at: now } : {}),
               ...(body.note ? { note: body.note } : {}),
+            }, actorId);
+          },
+          compensate: async (s) => {
+            const latest = ctx.db.payPeriods.get(id);
+            if (!latest) return;
+            s.period = await ctx.db.payPeriods.update(id, latest.version, {
+              status: current.status,
+              reconciled_by: current.reconciled_by,
+              reconciled_at: current.reconciled_at,
+              approved_by: current.approved_by,
+              approved_at: current.approved_at,
+              published_by: current.published_by,
+              published_at: current.published_at,
+              paid_by: current.paid_by,
+              paid_at: current.paid_at,
+              admin_signature_file_id: current.admin_signature_file_id,
+              admin_signed_by: current.admin_signed_by,
+              admin_signed_at: current.admin_signed_at,
+              note: current.note,
             }, actorId);
           },
         },
